@@ -17,7 +17,7 @@
 - **Configurable identity & summons**: the agent knows who it is and what summons it from `BOT_IDENTITIES` ∪ the live `/user` login (account mode), and answers to trigger stems from `BOT_TRIGGERS` (derived into `@stem`, `/stem-review`, `/stem-check`); the stock names apply only when nothing is set
 - **Open-triggering gate, opt-out**: `OPEN_TRIGGERING=false` limits on-demand summons (mentions + commands through the router) to collaborators and the `TRUSTED_AGENT_USERS` roster, with a visible decline notice; auto paths (PR auto-reviews, issues-opened analysis, cross-repo mentions with their own allowlist) stay open, and the check is zero API cost (association rides the event payload, the roster is a variable)
 - **Graceful pause ladder**: one kill switch (`AGENT_PAUSED`) plus per-part switches (`AGENT_PAUSED_PARTS_JSON`); the status stubs deliberately keep running so a paused agent never makes a PR mergeable
-- **Batteries in CI**: 739 security fixtures + 132 prompt structural checks run on every `.github/` change, so drift turns CI red
+- **Batteries in CI**: 742 security fixtures + 132 prompt structural checks run on every `.github/` change, so drift turns CI red
 
 ## Layers
 
@@ -195,7 +195,7 @@
 **Scrub Fixture Suite:**
 - Location: `.github/workflows/scrub-fixtures.yml`
 - Triggers: any `.github/` change
-- Responsibilities: The batteries, 739 security fixtures (`scrub-fixtures.sh`), 132 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
+- Responsibilities: The batteries, 742 security fixtures (`scrub-fixtures.sh`), 132 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
 
 **Excerpts Refresh:**
 - Location: `.github/workflows/excerpts-refresh.yml`

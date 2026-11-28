@@ -3655,6 +3655,12 @@ DET_OUT=$(printf '{"comments":[{"id":"IC_y","isMinimized":true,"author":{"login"
         ] | map(select((.author // "" | ascii_downcase as $a | $bots | index($a))))')
 check "hidden: detection join drops the hidden marker, keeps the visible one" "bbbbbbb" \
   "$(printf '%s' "$DET_OUT" | jq -r '.[0].body' | grep -o 'sha:[a-f]*' | cut -d: -f2)"
+check "review-type: marker capture extracts the SHA without a regex error" "68d4b047" \
+  "$(printf '%s' '<!-- last_reviewed_sha:68d4b047 -->' | jq -Rr 'capture("<!--\\s*last_reviewed_sha:(?<h>[a-f0-9]{7,40})\\s*-->").h' 2>/dev/null || echo FAIL)"
+check "review-type: bot-reply marker capture has no unclosed named group" "0" \
+  "$(grep -c 'capture("(?<s>' "$SCRIPT_DIR/../workflows/bot-reply.yml" || true)"
+check "cleanup: every post-run cleanup tolerates a missing script" "5" \
+  "$(grep -l 'if \[ -f /tmp/opencode-cleanup.sh \]' "$SCRIPT_DIR/../workflows/bot-reply.yml" "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" "$SCRIPT_DIR/../workflows/compliance-check.yml" "$SCRIPT_DIR/../workflows/issue-comment.yml" "$SCRIPT_DIR/../workflows/pr-review.yml" | wc -l | tr -d ' ')"
 # Requester parity: the dispatch-association + step-output chain shipped to
 # all three dispatch workflows (live-caught in pr-review first).
 check "requester-parity: dispatch_assoc step in all three" "3" \
@@ -3703,6 +3709,12 @@ DET_OUT=$(printf '{"comments":[{"id":"IC_y","isMinimized":true,"author":{"login"
         ] | map(select((.author // "" | ascii_downcase as $a | $bots | index($a))))')
 check "hidden: detection join drops the hidden marker, keeps the visible one" "bbbbbbb" \
   "$(printf '%s' "$DET_OUT" | jq -r '.[0].body' | grep -o 'sha:[a-f]*' | cut -d: -f2)"
+check "review-type: marker capture extracts the SHA without a regex error" "68d4b047" \
+  "$(printf '%s' '<!-- last_reviewed_sha:68d4b047 -->' | jq -Rr 'capture("<!--\\s*last_reviewed_sha:(?<h>[a-f0-9]{7,40})\\s*-->").h' 2>/dev/null || echo FAIL)"
+check "review-type: bot-reply marker capture has no unclosed named group" "0" \
+  "$(grep -c 'capture("(?<s>' "$SCRIPT_DIR/../workflows/bot-reply.yml" || true)"
+check "cleanup: every post-run cleanup tolerates a missing script" "5" \
+  "$(grep -l 'if \[ -f /tmp/opencode-cleanup.sh \]' "$SCRIPT_DIR/../workflows/bot-reply.yml" "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" "$SCRIPT_DIR/../workflows/compliance-check.yml" "$SCRIPT_DIR/../workflows/issue-comment.yml" "$SCRIPT_DIR/../workflows/pr-review.yml" | wc -l | tr -d ' ')"
 # Requester parity: the dispatch-association + step-output chain shipped to
 # all three dispatch workflows (live-caught in pr-review first).
 check "requester-parity: dispatch_assoc step in all three" "3" \

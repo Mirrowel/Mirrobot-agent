@@ -903,7 +903,7 @@ jobs:
               ] | sort_by(.ts) | .;
             def has_marker: (.body//"") | test("<!--\\s*last_reviewed_sha:[a-f0-9]{7,40}\\s*-->");
             { latest_marker: (items | map(select(has_marker)) | last // {}),
-              all_markers: [ items | map(select(has_marker)) | reverse | .[] | {ts: .ts, sha: (.body | capture("(?<s><!--\\s*last_reviewed_sha:(?<h>[a-f0-9]{7,40})\\s*-->").h // "")} ] }
+              all_markers: [ items | map(select(has_marker)) | reverse | .[] | {ts: .ts, sha: (.body | capture("<!--\\s*last_reviewed_sha:(?<h>[a-f0-9]{7,40})\\s*-->").h // "")} ] }
           ')
           latest_marker_ts=$(echo "$detect_json" | jq -r '.latest_marker.ts // ""')
           latest_marker_body=$(echo "$detect_json" | jq -r '.latest_marker.body // ""')
@@ -1261,8 +1261,14 @@ jobs:
         # expose model names).
         if: always()
         run: |
-            bash /tmp/opencode-cleanup.sh now
-              OC="$(command -v opencode || true)"
+            if [ -f /tmp/opencode-cleanup.sh ]; then
+              bash /tmp/opencode-cleanup.sh now || true
+            else
+              echo "cleanup script unavailable (an earlier step failed); removing the config directly"
+              rm -f /tmp/.oc-booted "$HOME/.config/opencode/opencode.json" 2>/dev/null || true
+              rm -rf "$HOME/.mirrobot-plugins" 2>/dev/null || true
+            fi
+            OC="$(command -v opencode || true)"
             if [ -z "$OC" ] && [ -x "$HOME/.local/bin/opencode" ]; then OC="$HOME/.local/bin/opencode"; fi
             if [ -n "$OC" ]; then
               { echo "### Agent usage (this run)"; echo '```'; "$OC" stats 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

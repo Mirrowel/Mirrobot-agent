@@ -888,7 +888,13 @@ jobs:
       - name: Post-run cleanup and usage stats
         if: always()
         run: |
-          bash /tmp/opencode-cleanup.sh now || true
+          if [ -f /tmp/opencode-cleanup.sh ]; then
+            bash /tmp/opencode-cleanup.sh now || true
+          else
+            echo "cleanup script unavailable (an earlier step failed); removing the config directly"
+            rm -f /tmp/.oc-booted "$HOME/.config/opencode/opencode.json" 2>/dev/null || true
+            rm -rf "$HOME/.mirrobot-plugins" 2>/dev/null || true
+          fi
           {
             echo "### Agent usage (this run)"
             echo '```'

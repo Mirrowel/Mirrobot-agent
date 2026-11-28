@@ -7,7 +7,7 @@ The batteries. CI enforcement of every machine contract the rest of these docs d
 
 ## What runs
 
-1. **`scrub-fixtures.sh`** (~740 checks):
+1. **`scrub-fixtures.sh`** (~742 checks):
    - a fixture repository (branches: stale, evil, evil-merge, sync-content, sync-rollback, dev, autoload variants) with the actual scrub script run against each — built once per content key and snapshotted into the local template cache (see below);
    - the full taint matrix: direct modify → alarm, modify-then-revert → alarm, evil merge → alarm, stale base → explained note, platform-sync content → explained, rollback-below-fork → alarm, auto-load tampering → the same alarm (one mechanic for `.github` and everything an agent auto-loads);
    - the split-trust autoload matrix: dev-tip doctrine kept silently, dev-intermediate kept with era note, pre-fork rollback removed + quarantined, hostile skills/configs removed, trusted siblings kept, out-of-repo symlink targets never staged into quarantine;
