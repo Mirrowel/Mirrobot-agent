@@ -121,12 +121,12 @@ labels_section() {
   done
   check "labels: the review kit's instruction sets carry the label block" yes "$(grep -q 'LABEL_PALETTE' "$KIT" && echo yes || echo no)"
   check "labels: the guest lane has no label machinery" no "$( { grep -q 'render-labels\|LABEL_PALETTE' "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" || grep -q 'labels' "$SCRIPT_DIR/../prompts/manifests/bot-reply-guest.manifest"; } && echo yes || echo no)"
-  want="agentlib-manage issue-comment pr-review-first review-first-instructions "
+  want="agentlib-manage issue-comment pr-review-first pr-review-followup review-first-instructions review-followup-instructions "
   got="$(grep -lx 'inline:labels' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | sed 's#.*/##; s/\.manifest$//' | sort | tr '\n' ' ')"
-  check "labels: inline where grades are always owed (four modes)" "$want" "$got"
-  want="bot-reply pr-review-followup review-followup-instructions "
+  check "labels: inline where grades are always owed (six modes)" "$want" "$got"
+  want="bot-reply "
   got="$(grep -lx 'skill:labels' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | sed 's#.*/##; s/\.manifest$//' | sort | tr '\n' ' ')"
-  check "labels: the skill where grades come up sometimes (three modes)" "$want" "$got"
+  check "labels: the skill where grades come up sometimes (one mode)" "$want" "$got"
   check "labels: compliance declares no label machinery" "0" "$(grep -l 'labels' "$SCRIPT_DIR"/../prompts/manifests/compliance-*.manifest 2>/dev/null | wc -l | tr -d ' ')"
   check "labels: the labels skill has one shared body, two framings" yes "$([ -f "$SCRIPT_DIR/../prompts/skills/labels/body.md" ] && [ -f "$SCRIPT_DIR/../prompts/skills/labels/framing-inline.md" ] && [ -f "$SCRIPT_DIR/../prompts/skills/labels/framing-skill.md" ] && echo yes || echo no)"
   check "labels: the required palette placeholder lives in the skill body" "1" "$(grep -c '^${LABEL_PALETTE}$' "$SCRIPT_DIR/../prompts/skills/labels/body.md" || true)"
@@ -276,8 +276,30 @@ POSTNOGH
   check "posting: review carries the SHA marker once" "1" "$(printf '%s' "$out" | jq -r '.body' | grep -cF '<!-- last_reviewed_sha:abc1234 -->' || true)"
   check "posting: --sha overrides the marker and commit_id" "abc1234" "$(printf '%s' "$out" | jq -r '.commit_id')"
   check "posting: the chosen event is honored" "COMMENT" "$(printf '%s' "$out" | jq -r '.event')"
+  for ev in APPROVE REQUEST_CHANGES; do
+    out_ev=$(bash "$P/post-review.sh" "$T/body.md" "$T/good.json" --event "$ev" --sha abc1234 --diff "$D" --pr 5 --repo o/r --dry-run 2>/dev/null)
+    check "posting: the chosen event is honored ($ev)" "$ev" "$(printf '%s' "$out_ev" | jq -r '.event')"
+  done
   out=$(bash "$P/post-review.sh" "$T/footered.md" "$T/none.json" --event COMMENT --sha abc1234 --diff "$D" --pr 5 --repo o/r --dry-run 2>/dev/null)
   check "posting: an existing footer is not duplicated" "1" "$(printf '%s' "$out" | jq -r '.body' | grep -cF 'last_reviewed_sha:abc1234' || true)"
+
+  # A complete kit for another PR supplies both the reviewed SHA and the
+  # diff; an ambient DIFF_FILE_PATH for the thread must not override it.
+  mkdir -p /tmp/kit/987654
+  cp "$D" /tmp/kit/987654/full_diff.patch
+  printf 'abc1234\n' > /tmp/kit/987654/head_sha.txt
+  printf 'o/r\n' > /tmp/kit/987654/repo.txt
+  : > /tmp/kit/987654/.complete
+  printf 'diff --git a/other.py b/other.py\n--- a/other.py\n+++ b/other.py\n@@ -1 +1 @@\n-a\n+b\n' > "$T/other.patch"
+  out=$(DIFF_FILE_PATH="$T/other.patch" bash "$P/post-review.sh" "$T/body.md" "$T/good.json" --event COMMENT --pr 987654 --repo o/r --dry-run 2>/dev/null)
+  kit_rc=$?
+  check "posting: a complete kit supplies the reviewed SHA" "abc1234" "$(printf '%s' "$out" | jq -r '.commit_id')"
+  check "posting: a cross-PR review validates against the kit diff" "0" "$kit_rc"
+  out=$(DIFF_FILE_PATH="$T/other.patch" bash "$P/post-inline.sh" src/app.py 3 "$T/body.md" --pr 987654 --repo o/r --dry-run 2>/dev/null)
+  check "posting: a standalone anchor uses the kit head" "abc1234" "$(printf '%s' "$out" | jq -r '.commit_id')"
+  rm -rf /tmp/kit/987654
+  bash "$P/post-review.sh" "$T/body.md" "$T/none.json" --event COMMENT --pr 987655 --repo o/r --dry-run >/dev/null 2>"$T/err"
+  check "posting: a cross-PR review without a kit or SHA is refused" "1" "$?"
 
   bash "$P/post-review.sh" "$T/footered.md" "$T/none.json" --event COMMENT --sha deadbee --diff "$D" --pr 5 --repo o/r --dry-run >/dev/null 2>"$T/err"
   check "posting: a conflicting marker is refused" "1" "$?"
@@ -3550,7 +3572,7 @@ fi
 SECTION_NAME='addressable context: every conversation line carries its id'
 if [ "$PARALLEL" = 1 ]; then
   ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
-# Live-caught via the agent's own workaround: reactions.md teaches
+# Live-caught via the agent's own workaround: the reactions skill teaches
 # POST .../comments/<comment_id>/reactions but NO renderer carried ids, so
 # everything beyond the trigger was taught-yet-unaddressable. Every surface
 # now renders the id: numeric [id N] on issues/PRs (exactly what the REST
@@ -3574,7 +3596,7 @@ check "ids: discussion reply lines carry node ids" yes \
 else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
-# Live-caught via the agent's own workaround: reactions.md teaches
+# Live-caught via the agent's own workaround: the reactions skill teaches
 # POST .../comments/<comment_id>/reactions but NO renderer carried ids, so
 # everything beyond the trigger was taught-yet-unaddressable. Every surface
 # now renders the id: numeric [id N] on issues/PRs (exactly what the REST

@@ -965,6 +965,7 @@ jobs:
           cp -r .github/prompts/parts /tmp/parts
           cp -r .github/prompts/manifests /tmp/manifests
           cp -r .github/prompts/skills /tmp/skills
+          cp -r .github/prompts/appends /tmp/appends
           cp .github/scripts/assemble-prompt.sh /tmp/assemble-prompt.sh
           cp .github/scripts/scrub-workspace.sh /tmp/scrub-workspace.sh
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
@@ -1181,7 +1182,7 @@ jobs:
           # so the base prompt can point the agent at the right file.
           if [ "$IS_PR" = "true" ]; then
             if KIT_OUT=$(bash /tmp/generate-review-kit.sh "$THREAD_NUMBER" 2>&1); then
-              KIT_SUMMARY=$(printf '%s' "$KIT_OUT" | grep -E '^  (Review type|Instructions|Incremental diff|Full diff|KIT)' | sed 's/^ *//' | paste -sd ' | ' - | cut -c1-500)
+              KIT_SUMMARY=$(printf '%s' "$KIT_OUT" | grep -E '^(KIT RESULT|  (Review type|Instructions|Incremental diff|Full diff|Head SHA file))' | sed 's/^ *//' | paste -sd ' | ' - | cut -c1-500)
               echo "KIT_OUT_START"; printf '%s\n' "$KIT_OUT"; echo "KIT_OUT_END"
             else
               # Failure is LOUD (guest-lane symmetry): the reason rides the log.

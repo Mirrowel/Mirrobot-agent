@@ -18,12 +18,12 @@ Workflows call `bash /tmp/assemble-prompt.sh <mode> | envsubst "$VARS"`. The ass
 
 ### Skills: content a run needs sometimes
 
-Some guidance belongs in a lane only when a particular moment comes up (a follow-up review that re-grades, a Discussion thread). That text lives as a **skill** under `.github/prompts/skills/<name>/`, installed for that run and routed from the top of the prompt:
+Some guidance belongs in a lane only when a particular moment comes up (an opinion ask that needs the judgment doctrine, a Discussion thread). That text lives as a **skill** under `.github/prompts/skills/<name>/`, installed for that run; opencode lists it with its description, and the agent loads it when the moment matches:
 
 | File | Role |
 |---|---|
 | `meta.yml` | `name` (the installed skill name, e.g. `mirrobot-labels`) and a one-line `description` (the routing text the model sees) |
-| `framing-inline.md` | the duty preamble, used where the manifest injects the body always |
+| `framing-inline.md` | the duty preamble, used where the manifest injects the body always (only needed for `inline:` delivery) |
 | `framing-skill.md` | the "load this when..." preamble, used in the installed `SKILL.md` |
 | `body.md` | the shared content; one body, so the two deliveries cannot drift |
 
@@ -42,6 +42,9 @@ The rule of thumb: **always** needed in that lane goes in the parts; **sometimes
 | Severity ladder wording | `parts/severity.md` |
 | Grades, conclusions and how labels are applied | `skills/labels/body.md` (one body, delivered inline or as a skill) |
 | Discussion reply mechanics | `skills/discussions/body.md` |
+| Opinion mode (quality asks that are not reviews) | `skills/opinion/body.md` (the `mirrobot-opinion` skill) |
+| Reactions | `skills/reactions/body.md` (the `mirrobot-reactions` skill) |
+| Self-review tone | `appends/self-review-tone.md` (appended only when the PR author is one of the agent's identities) |
 
 ### Rules of the road
 

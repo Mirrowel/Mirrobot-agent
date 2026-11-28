@@ -47,7 +47,7 @@ The **[Ask Mirrobot](#landing-page--badge)** badge in the row above is this proj
 | 🧠 **Review every pull request** | Severity-graded findings (🔴 🟠 🟡 🔵), inline on the exact lines, with a justified verdict in plain words |
 | ✅ **Audit merge readiness** | On `/mirrobot-check`: documentation, consistency, good practices, gating the merge via a real status check |
 | 💬 **Answer anywhere** | `@mirrobot-agent` in any issue or PR: questions answered, code investigated, other PRs reviewed on demand |
-| 🌡️ **Judge without ceremony** | "Check this PR, is it good?" gets a calibrated opinion — a verdict-first comment, findings anchored inline where they earn it, an honest scope note — never a heavyweight review object unless you actually ask for a review |
+| 🌡️ **Judge without ceremony** | "Check this PR, is it good?" gets a calibrated opinion — a judgment-first comment, findings anchored inline where they earn it, an honest scope note — never a heavyweight review object unless you actually ask for a review |
 | 🔧 **Contribute code** | "Fix this" → it branches, implements, self-reviews, and opens a PR, never touching your workflows |
 | 🛡️ **Refuse to be exploited** | Injection-hardened, adversarially tested, scrubbed workspaces, least-privilege tokens |
 
@@ -98,7 +98,7 @@ flowchart TB
         S2["2 · Trusted artifacts secured<br/>before any PR checkout"]
         S3["3 · Workspace scrub + taint alarm<br/>(removed files quarantined, readable as data)"]
         S4["4 · Context: 3-block review memory,<br/>diffs, trusted roster, requester trust line"]
-        S5["5 · Prompt assembled from parts<br/>(34 parts → 13 mode manifests)"]
+        S5["5 · Prompt assembled from parts<br/>(30 parts → 14 mode manifests)"]
         S6["6 · OpenCode session<br/>the agent does the work"]
         S7["7 · Verification: footer/SHA checks,<br/>repair, reactions"]
         S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7
@@ -309,8 +309,10 @@ The full threat model, defense by defense, with the known residuals: [docs/secur
 │   └── requester-context/            # trust-line context (association + roster)
 ├── prompts/
 │   ├── security-brief.md             # read first in every agent session
-│   ├── parts/                        # 34 instruction parts (the prose)
-│   └── manifests/                    # 13 mode manifests (the assembly order)
+│   ├── parts/                        # 30 instruction parts (the prose)
+│   ├── manifests/                    # 14 mode manifests (the assembly order)
+│   ├── skills/                       # on-demand prompt skills (labels, discussions, opinion, reactions)
+│   └── appends/                      # conditional fragments (self-review tone)
 ├── scripts/                          # 14 scripts: assembler, scrub, identity
 │                                     # config, discussion fetch, roster, review
 │                                     # kit, mention gauntlet, router, reactions,

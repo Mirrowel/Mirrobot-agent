@@ -12,8 +12,8 @@
 #     conversation; reacting to the thread root only happens on body-triggers
 #     (discussion-new), where the root IS the summoning post.
 #
-# The agent's own discretionary reactions are separate (see prompts/parts/
-# reactions.md) — this script is mechanical, called by the workflows only.
+# The agent's own discretionary reactions are separate (see prompts/skills/
+# reactions/body.md) — this script is mechanical, called by the workflows only.
 #
 # Contract:
 #   react.sh <start|success|failure> <comment|issue|discussion> <id>

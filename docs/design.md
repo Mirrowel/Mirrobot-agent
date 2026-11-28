@@ -82,7 +82,7 @@ A quality ask ("check this PR out", "is this a good solution?") and a review ask
 - **An opinion** is the default for quality asks: a thread comment (the ack edited into the full reply — one bot comment), findings classified with severity but delivered as prose or as *standalone* inline comments (placement, not review objects), an honest scope note of what was read, run, and skipped. Depth is derived, not picked: the asker's words set the scope, the stakes set the evidence bar claims must meet, deeper work costs one named doubt, and mid-work deepening is bounded by "would this change my answer".
 - **A review** — the full pipeline (kit instruction set, severity-grouped report, verdict, footer markers) — fires only on explicit review intent: the word "review" as a request, a review command, or a review-request event. The automatic PR-review workflow is a different trigger path entirely and is unaffected.
 
-The separation is enforced at the artifact level: no amount of diligence converts an opinion into a review, opinions carry no review markers (so FIRST/FOLLOW-UP tracking only ever sees real reviews), and the review protocol's rigor clauses explicitly do not apply to opinions. The rules live in `parts/opinion-mode.md`, loaded by both conversational lanes.
+The separation is enforced at the artifact level: no amount of diligence converts an opinion into a review, opinions carry no review markers (so FIRST/FOLLOW-UP tracking only ever sees real reviews), and the review protocol's rigor clauses explicitly do not apply to opinions. The rules live in `skills/opinion/body.md`, installed as the `mirrobot-opinion` skill and loaded by both conversational lanes only when a quality ask arrives.
 
 ## Grades and labels
 
@@ -113,7 +113,7 @@ Where it runs: Issue Analysis and a first PR Review grade deliberately, a follow
 
 A mode's prompt is an *assembly*, built at run time. `.github/prompts/parts/` holds every block of prose (shared rules, per-mode missions, protocols); `.github/prompts/manifests/` holds ordered part-name lists; a manifest **is** a mode (`pr-review-first`, `bot-reply`, `compliance-followup`, ...). At run time, `assemble-prompt.sh` concatenates the manifest's parts, installs the skills the manifest declares (only when the lane asks, with `SKILLS_INSTALL=1`; the installed description is the skill's trigger, since opencode lists installed skills itself), and `envsubst` then injects the run's context variables (thread identity, thread context, diffs, trust warnings). Modes that share a part share it byte-identically by construction, so duplicated guidance cannot drift.
 
-Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one body plus two framings, injected inline where the need is constant and installed as an opencode skill where it is not. The workflow decides per run which skills exist (thread type, lane), a required skill that never loads is reported by the session exporter, and a skill that cannot be rendered fails the run before the session starts.
+Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one body plus a framing for each delivery the skill uses, injected inline where the need is constant and installed as an opencode skill where it is not. The workflow decides per run which skills exist (thread type, lane), a required skill that never loads is reported by the session exporter, and a skill that cannot be rendered fails the run before the session starts.
 
 Full authoring guide: [customization.md](customization.md#prompts).
 

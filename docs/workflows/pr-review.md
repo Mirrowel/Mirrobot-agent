@@ -36,7 +36,7 @@ What it does, in order:
 
 **Inputs:** `prNumber` (required at runtime), `commentId` (requested-review context), `triggerAction` (auto runs), `source` (`stub` | `router` | `manual`).
 
-Pipeline: bot-setup → metadata fetch (fail-closed on bogus numbers before any spend) → **review kit** (`generate-review-kit.sh`: FIRST/FOLLOW-UP detection from the agent's own review footers, full + incremental diffs, head-SHA file, instruction sets, review memory) → PR-head checkout (API-recorded SHA, TOCTOU-safe) → scrub → trust context (taint line, roster) → ack comment (FIRST runs only; the very first action, before any diff reading) → **the agent session** → verify-and-repair (footer markers, attribution) → reactions → share summary.
+Pipeline: bot-setup → metadata fetch (fail-closed on bogus numbers before any spend) → **review context** (FIRST/FOLLOW-UP detection from the agent's own review footers, full + incremental diffs, head-SHA file, instruction sets, review memory: the same kit logic the conversational lanes run for any PR) → PR-head checkout (API-recorded SHA, TOCTOU-safe) → scrub → trust context (taint line, roster) → ack comment (FIRST runs only; the very first action, before any diff reading) → **the agent session** → verify-and-repair (footer markers, attribution) → reactions → share summary.
 
 **What the reviewer does** (prompt-level, tuned in `.github/prompts/`):
 
@@ -47,7 +47,7 @@ Pipeline: bot-setup → metadata fetch (fail-closed on bogus numbers before any 
 - First reviews post a living ack (progress-edited); follow-ups post only the review (no announcement noise).
 - Every posted review ends with footer markers carrying the reviewed head SHA; follow-up runs and the verify step both key off them.
 
-**Posting and skills.** The review is submitted through `post-review.sh`, which resolves and verifies the SHA, validates every inline anchor against the diff and appends the identity tag, signature and SHA marker. Labels are inline on FIRST; a FOLLOW-UP installs the labels skill and loads it only when it actually re-checks a grade.
+**Posting and skills.** The review is submitted through `post-review.sh`, which resolves and verifies the SHA (a complete kit's pinned head for a kit PR, else the thread's), validates every inline anchor against the diff and appends the identity tag, signature and SHA marker. Labels are inline on both FIRST and FOLLOW-UP: a review that grades never depends on loading a skill.
 
 **Knobs:** `AGENT_MODELS_JSON["pr-review"]`, `AGENT_MODELS_JSON["review-*"]` is not a thing; mode-level routing is via the manifest; the knobs block in the workflow env carries the noise filters and `ELEVATED_REVIEWS_COUNT`; identity resolves at runtime via `bot-config.sh` (the `BOT_IDENTITIES` variable + `/user` detection). The stub's label gate is the literal string `Agent Monitored`.
 

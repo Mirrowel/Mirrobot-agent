@@ -463,7 +463,7 @@ jobs:
           # from the configured identities (BOT_NAMES_JSON), never a baked
           # name.
           self_suffix=""
-          if printf '%s' "${BOT_NAMES_JSON:-[]}" | jq -e --arg a "$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')" 'index($a)' >/dev/null 2>&1; then
+          if printf '%s' "${BOT_NAMES_JSON:-[]}" | jq -e --arg a "$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')" 'map(ascii_downcase) | index($a) != null' >/dev/null 2>&1; then
             self_suffix=" (self-review: the author is you)"
           fi
           identity_title=$(printf '%s' "$title" | tr -d '\r\n')
@@ -712,6 +712,7 @@ jobs:
           cp -r .github/prompts/parts /tmp/parts
           cp -r .github/prompts/manifests /tmp/manifests
           cp -r .github/prompts/skills /tmp/skills
+          cp -r .github/prompts/appends /tmp/appends
           cp .github/scripts/assemble-prompt.sh /tmp/assemble-prompt.sh
           cp .github/scripts/scrub-workspace.sh /tmp/scrub-workspace.sh
           cp .github/scripts/fetch-roster.sh /tmp/fetch-roster.sh
@@ -968,9 +969,27 @@ jobs:
           fi
           # Substitute variables, embedding PR context and diff file path; DIFF_FILE_PATH kept local to this process
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          # The metadata step runs before bot-config.sh merges the live account
+          # login, so recompute against the authoritative identity array here
+          # (and add the identity suffix if the early pass missed it).
+          author_lc=$(printf '%s' "${PR_AUTHOR:-}" | tr '[:upper:]' '[:lower:]')
+          review_is_self=false
+          if [ -n "$author_lc" ] && printf '%s' "${BOT_NAMES_JSON:-[]}" | jq -e --arg a "$author_lc" 'map(ascii_downcase) | index($a) != null' >/dev/null 2>&1; then
+            review_is_self=true
+            case "${THREAD_IDENTITY:-}" in
+              *"(self-review: the author is you)"*) ;;
+              *) THREAD_IDENTITY="${THREAD_IDENTITY:-} (self-review: the author is you)"; export THREAD_IDENTITY ;;
+            esac
+          fi
           VARS='${REVIEW_TYPE} ${PR_AUTHOR} ${PR_NUMBER} ${GITHUB_REPOSITORY} ${PR_HEAD_SHA} ${PULL_REQUEST_CONTEXT} ${DIFF_FILE_PATH} ${TRIGGER_MESSAGE} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${THREAD_CONTEXT} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${REBASE_CONTEXT} ${LABEL_PALETTE} ${THREAD_IDENTITY}'
           # Prepend the security brief (with the verified requester + trust context lines)
           { envsubst '$REQUESTER_CONTEXT $TRUST_CONTEXT $TRUST_CONTEXT_WARNING $TRUST_CONTEXT_ERA $TRUSTED_PEOPLE' < /tmp/security-brief.md; SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh "$MANIFEST" | DIFF_FILE_PATH="$DIFF_FILE_PATH" envsubst "$VARS"; } > "$TMP_DIR/assembled_prompt.txt"
+          # Self-review tone exists only when the PR author is one of this
+          # agent's identities; it is appended, never part of the manifest.
+          if [ "$review_is_self" = "true" ]; then
+            printf '\n' >> "$TMP_DIR/assembled_prompt.txt"
+            cat /tmp/appends/self-review-tone.md >> "$TMP_DIR/assembled_prompt.txt"
+          fi
           # Immediately clear large env after use
           echo "PULL_REQUEST_CONTEXT=" >> "$GITHUB_ENV"
 

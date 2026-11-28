@@ -6,7 +6,7 @@ The **guest lane**: conversational agent sessions in FOREIGN repositories (cross
 
 **Dispatch inputs:** `targetRepo` (required, `owner/name`), `threadNumber`, `commentId` (empty for body mentions and guest relays), `threadType` (`issue` | `discussion` | `discussion-new`), `triggerKind` (`mention` | `review-request`).
 
-**Opinion Mode:** quality asks ("check this PR out", "is it good?") come back as a calibrated opinion — the ack edited into one conversational comment, findings as prose or standalone inline anchors (anchors are placement: they don't count against the one-comment rule; once they post, the ack is edited by id), no review object, no instruction set. Explicit review intent gets the full kit pipeline. Rules: `parts/opinion-mode.md`.
+**Opinion Mode:** quality asks ("check this PR out", "is it good?") come back as a calibrated opinion — the ack edited into one conversational comment, findings as prose or standalone inline anchors (anchors are placement: they don't count against the one-comment rule; once they post, the ack is edited by id), no review object, no instruction set. Explicit review intent gets the full kit pipeline. Rules: the `mirrobot-opinion` skill, loaded on demand.
 
 **Pipeline (all signals re-fetched from the foreign repo's APIs — the poller's decision is never trusted):**
 

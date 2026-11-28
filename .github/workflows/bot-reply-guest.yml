@@ -598,6 +598,7 @@ jobs:
           cp -r .github/prompts/parts /tmp/parts
           cp -r .github/prompts/manifests /tmp/manifests
           cp -r .github/prompts/skills /tmp/skills
+          cp -r .github/prompts/appends /tmp/appends
           cp .github/prompts/security-brief-guest.md /tmp/security-brief-guest.md
           chmod +x /tmp/*.sh
           chmod +x /tmp/post/*.sh
@@ -809,7 +810,7 @@ jobs:
           # every guest kit run failed querying the HOME repo).
           if [ "${RESOLVED_IS_PR:-false}" = "true" ]; then
             if KIT_OUT=$(KIT_REPO="$TARGET_REPO" bash /tmp/generate-review-kit.sh "$THREAD_NUMBER" 2>&1); then
-              KIT_SUMMARY=$(printf '%s' "$KIT_OUT" | grep -E '^  (Review type|Instructions|Incremental diff|Full diff|KIT)' | sed 's/^ *//' | paste -sd ' | ' - | cut -c1-500)
+              KIT_SUMMARY=$(printf '%s' "$KIT_OUT" | grep -E '^(KIT RESULT|  (Review type|Instructions|Incremental diff|Full diff|Head SHA file))' | sed 's/^ *//' | paste -sd ' | ' - | cut -c1-500)
               echo "KIT_OUT_START"; printf '%s\n' "$KIT_OUT"; echo "KIT_OUT_END"
             else
               # Failure is LOUD: the reason rides the log AND the summary
