@@ -31,4 +31,4 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Reactions**: comments get 👀 → 🚀/😕 (three-stage); PR/issue bodies get 👀 only. The agent may add its own tasteful reactions.
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
 
-**Prompt assembly**: every lane's prompt is assembled from `.github/prompts/parts/` plus the skills that lane declares in its manifest. An edit to a part reaches every mode that lists it; a skill reaches only the lanes that install it.
+**Prompt assembly**: every lane's prompt is assembled from `.github/prompts/parts/` plus the skill bodies its manifest declares. A part edit reaches every mode that lists it; an `inline:` skill is injected into the prompt of every lane that declares it, while a `skill:` declaration installs the skill for that lane to load on demand. The security brief and the conditional self-review append ride outside the manifest.
