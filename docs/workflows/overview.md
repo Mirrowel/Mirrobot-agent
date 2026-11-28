@@ -30,3 +30,5 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Config lifecycle**: config + plugins are deleted seconds after opencode boots; an `if: always()` step guarantees removal on every exit path. Each run's step summary carries a bare `opencode stats` usage block.
 - **Reactions**: comments get 👀 → 🚀/😕 (three-stage); PR/issue bodies get 👀 only. The agent may add its own tasteful reactions.
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
+
+**Prompt assembly**: every lane's prompt is assembled from `.github/prompts/parts/` plus the skills that lane declares in its manifest. An edit to a part reaches every mode that lists it; a skill reaches only the lanes that install it.
