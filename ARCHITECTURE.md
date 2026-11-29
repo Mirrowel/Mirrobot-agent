@@ -17,7 +17,7 @@
 - **Configurable identity & summons**: the agent knows who it is and what summons it from `BOT_IDENTITIES` ∪ the live `/user` login (account mode), and answers to trigger stems from `BOT_TRIGGERS` (derived into `@stem`, `/stem-review`, `/stem-check`); the stock names apply only when nothing is set
 - **Open-triggering gate, opt-out**: `OPEN_TRIGGERING=false` limits on-demand summons (mentions + commands through the router) to collaborators and the `TRUSTED_AGENT_USERS` roster, with a visible decline notice; auto paths (PR auto-reviews, issues-opened analysis, cross-repo mentions with their own allowlist) stay open, and the check is zero API cost (association rides the event payload, the roster is a variable)
 - **Graceful pause ladder**: one kill switch (`AGENT_PAUSED`) plus per-part switches (`AGENT_PAUSED_PARTS_JSON`); the status stubs deliberately keep running so a paused agent never makes a PR mergeable
-- **Batteries in CI**: 742 security fixtures + 132 prompt structural checks run on every `.github/` change, so drift turns CI red
+- **Batteries in CI**: 771 security fixtures + 139 prompt structural checks run on every `.github/` change, so drift turns CI red
 
 ## Layers
 
@@ -81,11 +81,11 @@
 1. PR event → `pr-review-trigger.yml` stub (runs from the PR's **base branch**, zero secrets, no checkout) decides if a review is wanted and posts the pending merge-blocker status; declined events dispatch nothing
 2. Dispatch → `pr-review.yml` (runs from `main`): runtime input validation, fast "eyes" reaction in account mode, identity minting via `.github/actions/bot-setup/action.yml`
 3. `scrub-workspace.sh` scrubs the workspace **before** any PR checkout; split-trust rules quarantine untrusted auto-load content to `/tmp/scrub-quarantine/` and raise the protected-path taint alarm for `.github` changes and for tampered auto-load content (evil-merge safe)
-4. Context assembly: `.github/scripts/fetch-pr-discussion.sh` (three-block separation: previous bot reviews / older review history / thread context, with noise filtering, chronological rendering (newest-N selected after filtering, oldest-first presentation), and an addressable id on every conversation line — `[id N]` for REST comments/reviews, `[DC_...]` for discussion nodes), `.github/scripts/fetch-roster.sh` (trusted-people roster), requester-context action (factual trust line; manual-dispatch actors resolve via the collaborator permission API, and an unresolvable association is worded unknown, never dressed up as a GitHub-verified NONE)
+4. Context assembly: `.github/scripts/fetch-pr-discussion.sh` (three-block separation: previous bot reviews / older review history / thread context, with noise filtering, chronological rendering (newest-N selected after filtering, oldest-first presentation), and an addressable id on every conversation line — `[id N]` for REST comments/reviews, `[DC_...]` for discussion nodes; with `TRIGGER_REVIEW_COMMENT_ID` set — an inline review-comment summon — it also renders the summoning review first, in full: its body, its inline threads, and the thread the agent was called in even when resolved or outdated, with a placeholder left at the review's place in the history and that review filtered out of the review-memory blocks), `.github/scripts/fetch-roster.sh` (trusted-people roster), requester-context action (factual trust line; manual-dispatch actors resolve via the collaborator permission API, and an unresolvable association is worded unknown, never dressed up as a GitHub-verified NONE)
 5. `generate-review-kit.sh` produces the diff files, review type (FIRST/FOLLOW-UP via the rebase ladder shared by the kit, `bot-reply.yml`, and `compliance-check.yml`: the newest reviewed marker that is an ancestor of HEAD is the incremental base; when a force-push makes every marker unreachable the run keeps FOLLOW-UP awareness + FULL diff + a rebase note instead of silently downgrading to FIRST), changed files (paginated REST files API rendered as compact per-file status+counts lines — `gh pr view --json files` caps at one page and lies about larger PRs), and baked instruction sets under `/tmp/kit/<pr>/`
 6. `.github/scripts/assemble-prompt.sh <manifest>` concatenates the mode's parts (fail-closed: a missing part exits 1 rather than sending a short prompt); caller pipes through `envsubst`
 7. The OpenCode session (`opencode run`, optionally streaming live to OpenShare) does the work; concurrency groups serialize reviews per PR
-8. Verification: footer/SHA checks with repair, `.github/scripts/react.sh` closes the reaction lifecycle, `.github/scripts/share-filter.sh` redacts credential-shaped output before it reaches the public log
+8. Verification: footer/SHA checks with repair, `.github/scripts/react.sh` closes the reaction lifecycle on the post that triggered the run (eyes → rocket/confused for comments, inline review comments, PR/issue bodies and discussion subjects), `.github/scripts/share-filter.sh` redacts credential-shaped output before it reaches the public log
 
 **Cross-Repo Mention (guest mode):**
 1. GitHub turns mentions of the account / review requests in any public repo into account notifications
@@ -195,7 +195,7 @@
 **Scrub Fixture Suite:**
 - Location: `.github/workflows/scrub-fixtures.yml`
 - Triggers: any `.github/` change
-- Responsibilities: The batteries, 742 security fixtures (`scrub-fixtures.sh`), 132 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
+- Responsibilities: The batteries, 771 security fixtures (`scrub-fixtures.sh`), 139 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
 
 **Excerpts Refresh:**
 - Location: `.github/workflows/excerpts-refresh.yml`

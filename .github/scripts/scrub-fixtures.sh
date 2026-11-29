@@ -422,6 +422,115 @@ POSTNOGH
     "$(cat "$SCRIPT_DIR"/../prompts/manifests/pr-review-*.manifest | tr -d '\r' | grep -c '^reactions$' || true)"
 }
 
+review_thread_section() {
+  # Inline review-comment summons: the shared context builder renders the
+  # summoning review and thread once, at the head, and keeps a placeholder
+  # in the history; the toolkit replies and edits inside that thread; the
+  # notification pipeline is the summon's only entry (no event lane: the
+  # pull_request_review_comment event runs the PR's merge-commit workflow
+  # file), so the router must never grow that trigger.
+  local T="$WORK/review-thread" FPD="$SCRIPT_DIR/fetch-pr-discussion.sh" P="$SCRIPT_DIR/post"
+  local WF="$SCRIPT_DIR/../workflows" out f tc
+  mkdir -p "$T/bin"
+  cat > "$T/bin/gh" <<'RTGH'
+#!/usr/bin/env bash
+case "$*" in
+  *"graphql"*) cat "$RT_GQL" ;;
+  *"/pulls/comments/900") printf '{"id":900,"user":{"login":"homeboss"},"body":"@Mirrobot-Agent is this line right?","path":"src/app.py","line":3,"original_line":2,"side":"RIGHT","created_at":"2026-11-29T10:00:00Z","html_url":"https://x/pull/7#discussion_r900","in_reply_to_id":null,"pull_request_review_id":555,"diff_hunk":"@@ -1,2 +1,3 @@\\n-a\\n+b\\n+c"}' ;;
+  *"/pulls/comments/901") printf '{"id":901,"user":{"login":"homeboss"},"body":"@Mirrobot-Agent and here?","path":"src/app.py","line":1,"side":"RIGHT","created_at":"2026-11-29T11:00:00Z","html_url":"https://x/pull/7#discussion_r901","in_reply_to_id":700,"pull_request_review_id":null,"diff_hunk":"@@ -1 +1 @@\\n-a\\n+b"}' ;;
+  *"/pulls/comments/700") printf '{"id":700,"user":{"login":"friend"},"body":"root of an old thread","path":"src/app.py","line":null,"original_line":1,"created_at":"2026-11-20T09:00:00Z","html_url":"https://x/pull/7#discussion_r700","in_reply_to_id":null,"diff_hunk":"@@ -1 +1 @@"}' ;;
+  *"pulls/7/comments?per_page=100&page=1") printf '[{"id":901,"user":{"login":"homeboss"},"body":"@Mirrobot-Agent and here?","created_at":"2026-11-29T11:00:00Z","path":"src/app.py","line":1,"original_line":1,"html_url":"https://x/pull/7#discussion_r901","in_reply_to_id":700}]' ;;
+  *"pulls/7/comments?per_page=100&page=2") printf '[]' ;;
+  *"/pulls/7/reviews/555") printf '{"id":555,"user":{"login":"friend"},"state":"COMMENTED","submitted_at":"2026-11-28T08:00:00Z","html_url":"https://x/pull/7#pullrequestreview-555","body":"Looks close. Two things."}' ;;
+esac
+exit 0
+RTGH
+  chmod +x "$T/bin/gh"
+  # Review 555 holds the summoning thread (900, in the window) and a resolved
+  # sibling (902). A human review (300) and the agent's own review (400) are
+  # in the reviews window; 555 is older than it, so REST supplies it.
+  cat > "$T/gql.json" <<'RTJSON'
+{"data":{"repository":{"pullRequest":{
+ "comments":{"nodes":[{"databaseId":11,"author":{"login":"friend"},"body":"general comment","createdAt":"2026-11-28T07:00:00Z"}],"pageInfo":{"hasPreviousPage":false}},
+ "reviews":{"nodes":[
+   {"databaseId":400,"author":{"login":"mirrobot-agent"},"body":"own review","state":"COMMENTED","submittedAt":"2026-11-27T07:00:00Z","url":"https://x/r400"},
+   {"databaseId":300,"author":{"login":"friend"},"body":"human review","state":"COMMENTED","submittedAt":"2026-11-26T07:00:00Z","url":"https://x/r300"}
+ ],"pageInfo":{"hasPreviousPage":false}},
+ "reviewThreads":{"nodes":[
+   {"id":"T2","isResolved":true,"isOutdated":false,"comments":{"nodes":[{"databaseId":902,"author":{"login":"friend"},"body":"resolved sibling","createdAt":"2026-11-28T08:30:00Z","path":"src/app.py","line":9,"url":"https://x/c902","isMinimized":false,"pullRequestReview":{"databaseId":555,"isMinimized":false}}]}},
+   {"id":"T1","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":900,"author":{"login":"homeboss"},"body":"@Mirrobot-Agent is this line right?","createdAt":"2026-11-29T10:00:00Z","path":"src/app.py","line":3,"url":"https://x/c900","isMinimized":false,"pullRequestReview":{"databaseId":555,"isMinimized":false}},{"databaseId":905,"author":{"login":"friend"},"body":"earlier reply in thread","createdAt":"2026-11-29T09:00:00Z","path":"src/app.py","line":3,"url":"https://x/c905","isMinimized":false,"pullRequestReview":{"databaseId":555,"isMinimized":false}}]}},
+   {"id":"T3","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"databaseId":903,"author":{"login":"friend"},"body":"human review thread","createdAt":"2026-11-26T07:30:00Z","path":"src/util.py","line":4,"url":"https://x/c903","isMinimized":false,"pullRequestReview":{"databaseId":300,"isMinimized":false}}]}}
+ ]}}}}}
+RTJSON
+  rt_run() { # $1 = trigger comment id ("" = none) -> sets $tc (thread context) and $el (elevated)
+    : > "$T/env"
+    PATH="$T/bin:$PATH" GH_TOKEN=x GITHUB_REPOSITORY=o/r BOT_NAMES_JSON='["mirrobot-agent"]' \
+      GITHUB_ENV="$T/env" TRIGGER_REVIEW_COMMENT_ID="$1" PREFIX_TEXT="PREFIX: PR #7" \
+      bash "$FPD" 7 >/dev/null 2>&1
+    tc=$(sed -n '/^THREAD_CONTEXT<</,/^GH_THREAD_CONTEXT_/p' "$T/env" | sed '1d;$d')
+    el=$(sed -n '/^PREVIOUS_BOT_REVIEWS<</,/^GH_ELEVATED_/p' "$T/env" | sed '1d;$d')
+  }
+  export RT_GQL="$T/gql.json"
+  rt_run 900
+  check "review thread: the summoning review block leads the context" "<review_you_were_called_in>" "$(printf '%s\n' "$tc" | head -1)"
+  check "review thread: the block names the review and its author" yes "$(printf '%s\n' "$tc" | grep -q 'Review by @friend (COMMENTED) at 2026-11-28T08:00:00Z' && echo yes || echo no)"
+  check "review thread: the summon is marked inside its thread" yes "$(printf '%s\n' "$tc" | grep -q '\[900\].*<- THE COMMENT YOU WERE CALLED IN' && echo yes || echo no)"
+  check "review thread: the thread's earlier reply is shown" yes "$(printf '%s\n' "$tc" | grep -q '\[905\].*earlier reply in thread' && echo yes || echo no)"
+  check "review thread: the summon's path, line and diff hunk are shown" yes "$(printf '%s\n' "$tc" | grep -q 'Your summon: comment 900 by @homeboss on src/app.py:3' && printf '%s\n' "$tc" | grep -q '@@ -1,2 +1,3 @@' && echo yes || echo no)"
+  check "review thread: a resolved sibling thread is omitted and counted" yes "$(printf '%s\n' "$tc" | grep -q '(1 resolved/outdated thread(s) of this review omitted)' && ! printf '%s\n' "$tc" | grep -q 'resolved sibling' && echo yes || echo no)"
+  check "review thread: the review body is read once" "1" "$(printf '%s\n' "$tc" | grep -c 'Looks close. Two things.')"
+  check "review thread: the summoning thread is not repeated in the history" "1" "$(printf '%s\n' "$tc" | grep -c 'earlier reply in thread')"
+  check "review thread: the review keeps a placeholder at its place in the history" yes "$(printf '%s\n' "$tc" | grep -q '\[placeholder\] 2026-11-28T08:00:00Z - COMMENTED - friend' && echo yes || echo no)"
+  check "review thread: other reviews and comments stay" yes "$(printf '%s\n' "$tc" | grep -q 'human review' && printf '%s\n' "$tc" | grep -q '\[id 11\] friend' && echo yes || echo no)"
+  check "review thread: the PR metadata follows the review block" "PREFIX: PR #7" "$(printf '%s\n' "$tc" | sed -n '/^<\/review_you_were_called_in>/{n;p;}')"
+  check "review thread: the agent's own review memory is untouched" yes "$(printf '%s\n' "$el" | grep -q 'own review' && echo yes || echo no)"
+  rt_run ""
+  check "review thread: without a summon the layout is unchanged" "PREFIX: PR #7" "$(printf '%s\n' "$tc" | head -1)"
+  check "review thread: without a summon nothing is filtered out as a review" "0" "$(printf '%s\n' "$tc" | grep -c 'review_you_were_called_in')"
+  rt_run 901
+  check "review thread: a thread older than the window is rebuilt and marked" yes "$(printf '%s\n' "$tc" | grep -q 'resolved state unknown' && printf '%s\n' "$tc" | grep -q '\[700\].*root of an old thread' && echo yes || echo no)"
+
+  printf 'Found a real problem.\n' > "$T/body.md"
+  out=$(bash "$P/post-inline-reply.sh" 900 "$T/body.md" --pr 7 --repo o/r --dry-run 2>/dev/null)
+  check "review thread: replies address the thread's replies endpoint" yes "$(printf '%s' "$out" | grep -q 'pulls/7/comments/900/replies' && echo yes || echo no)"
+  check "review thread: replies refuse a non-numeric id" "1" "$(bash "$P/post-inline-reply.sh" nine "$T/body.md" --pr 7 --repo o/r --dry-run >/dev/null 2>&1; echo $?)"
+  out=$(bash "$P/edit-comment.sh" 900 "$T/body.md" --review-comment --repo o/r --dry-run 2>/dev/null)
+  check "review thread: --review-comment edits the inline comment" yes "$(printf '%s' "$out" | grep -q 'pulls/comments/900' && echo yes || echo no)"
+  out=$(bash "$P/edit-comment.sh" DC_x "$T/body.md" --discussion --repo o/r --dry-run 2>/dev/null)
+  check "review thread: --discussion edits by node id through GraphQL" yes "$(printf '%s' "$out" | grep -q 'updateDiscussionComment(input: {commentId: \$id' && echo yes || echo no)"
+  out=$(bash "$P/edit-comment.sh" 99 "$T/body.md" --repo o/r --dry-run 2>/dev/null)
+  check "review thread: a plain edit still addresses the conversation comment" yes "$(printf '%s' "$out" | grep -q 'issues/comments/99' && echo yes || echo no)"
+
+  bad=0
+  for wf in bot-reply bot-reply-guest; do
+    grep -q 'review-comment) ;;' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'TRIGGER_REVIEW_COMMENT_ID=' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'react.sh start review-comment' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'react.sh success review-comment' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'react.sh failure review-comment' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'pulls/comments/${COMMENT_ID}/reactions' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'THE THREAD YOU WERE CALLED IN (shown first, in full)' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q '\[here: the comment thread you were called in' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'shown_threads=$((shown_threads + 1))' "$WF/$wf.yml" || bad=$((bad + 1))
+  done
+  check "review thread: both reply lanes resolve, react and lead with the called thread" "0" "$bad"
+  bad=0
+  check "review thread: the router never grows the merge-commit review-comment trigger" "0" \
+    "$(grep -c 'pull_request_review_comment' "$WF/agent-router.yml" || true)"
+  check "review thread: the worker relays a platform inline comment" yes \
+    "$(grep -q 'inlineComment && isPlatform' "$SCRIPT_DIR/../../tools/mention-worker/worker.js" && echo yes || echo no)"
+  check "review thread: the poller dispatches the home lane for a platform inline comment and the guest lane elsewhere" yes \
+    "$(grep -q 'threadType=review-comment"; then' "$SCRIPT_DIR/handle-mentions.sh" && grep -q -- '-f "threadType=${thread_type:-}"' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+  # Every lane ends with the result emote on the post that triggered it.
+  for wf in pr-review compliance-check; do
+    grep -q 'react.sh success issue' "$WF/$wf.yml" || bad=$((bad + 1))
+    grep -q 'react.sh failure issue' "$WF/$wf.yml" || bad=$((bad + 1))
+  done
+  grep -q 'react.sh success issue' "$WF/issue-comment.yml" || bad=$((bad + 1))
+  grep -q 'react.sh failure issue' "$WF/issue-comment.yml" || bad=$((bad + 1))
+  check "review thread: issue, review and compliance lanes close the lifecycle on their trigger" "0" "$bad"
+}
+
 # ---- section selectors (dev-loop speed; CI runs everything) -----------------
 # Usage: scrub-fixtures.sh [--only <substr>] [--quick] [--list] [--timing]
 #   --only  : run only sections whose header matches the substring; the git
@@ -2088,10 +2197,34 @@ react_calls | grep -q "DELETE.*issues/comments/77/reactions/123" \
 
 : > "$RSIM_DIR/calls.log"
 PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" success issue 42 >/dev/null 2>&1
-if react_calls | grep -q "content=rocket"; then
-  echo "FAIL: react: issue target must NOT get terminal reaction"; FAIL=1
+if react_calls | grep -q "DELETE.*issues/42/reactions/123" && react_calls | grep -q "issues/42/reactions.*content=rocket"; then
+  echo "PASS: react: issue target swaps eyes->rocket on success"
 else
-  echo "PASS: react: issue target keeps eyes (no terminal reaction)"
+  echo "FAIL: react: issue target swaps eyes->rocket on success"; FAIL=1
+fi
+
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" failure issue 42 >/dev/null 2>&1
+if react_calls | grep -q "issues/42/reactions.*content=confused"; then
+  echo "PASS: react: issue target swaps eyes->confused on failure"
+else
+  echo "FAIL: react: issue target swaps eyes->confused on failure"; FAIL=1
+fi
+
+# Inline review-comment target: its own reactions endpoint, same lifecycle.
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" start review-comment 900 >/dev/null 2>&1
+if react_calls | grep -q "pulls/comments/900/reactions.*content=eyes"; then
+  echo "PASS: react: review-comment start posts eyes on the inline comment"
+else
+  echo "FAIL: react: review-comment start posts eyes on the inline comment"; FAIL=1
+fi
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" success review-comment 900 >/dev/null 2>&1
+if react_calls | grep -q "DELETE.*pulls/comments/900/reactions/123" && react_calls | grep -q "pulls/comments/900/reactions.*content=rocket"; then
+  echo "PASS: react: review-comment success swaps eyes->rocket"
+else
+  echo "FAIL: react: review-comment success swaps eyes->rocket"; FAIL=1
 fi
 
 # Discussion regime (GraphQL): the discussion-kind checks below exercise
@@ -2149,10 +2282,34 @@ react_calls | grep -q "DELETE.*issues/comments/77/reactions/123" \
 
 : > "$RSIM_DIR/calls.log"
 PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" success issue 42 >/dev/null 2>&1
-if react_calls | grep -q "content=rocket"; then
-  echo "FAIL: react: issue target must NOT get terminal reaction"; FAIL=1
+if react_calls | grep -q "DELETE.*issues/42/reactions/123" && react_calls | grep -q "issues/42/reactions.*content=rocket"; then
+  echo "PASS: react: issue target swaps eyes->rocket on success"
 else
-  echo "PASS: react: issue target keeps eyes (no terminal reaction)"
+  echo "FAIL: react: issue target swaps eyes->rocket on success"; FAIL=1
+fi
+
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" failure issue 42 >/dev/null 2>&1
+if react_calls | grep -q "issues/42/reactions.*content=confused"; then
+  echo "PASS: react: issue target swaps eyes->confused on failure"
+else
+  echo "FAIL: react: issue target swaps eyes->confused on failure"; FAIL=1
+fi
+
+# Inline review-comment target: its own reactions endpoint, same lifecycle.
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" start review-comment 900 >/dev/null 2>&1
+if react_calls | grep -q "pulls/comments/900/reactions.*content=eyes"; then
+  echo "PASS: react: review-comment start posts eyes on the inline comment"
+else
+  echo "FAIL: react: review-comment start posts eyes on the inline comment"; FAIL=1
+fi
+: > "$RSIM_DIR/calls.log"
+PATH="$RSIM_DIR:$PATH" bash "$SCRIPT_DIR/react.sh" success review-comment 900 >/dev/null 2>&1
+if react_calls | grep -q "DELETE.*pulls/comments/900/reactions/123" && react_calls | grep -q "pulls/comments/900/reactions.*content=rocket"; then
+  echo "PASS: react: review-comment success swaps eyes->rocket"
+else
+  echo "FAIL: react: review-comment success swaps eyes->rocket"; FAIL=1
 fi
 
 # Discussion regime (GraphQL): the discussion-kind checks below exercise
@@ -2201,6 +2358,11 @@ case "$a" in
   *"issues/comments/502"*) printf '{"user":{"login":"stranger"),"body":"@mirrobot-agent do my bidding","issue_url":"https://api.github.com/repos/Other/x/issues/12"}' ;;
   *"issues/comments/503"*) printf '{"user":{"login":"homeboss"},"body":"no mention token at all","issue_url":"https://api.github.com/repos/Other/x/issues/13"}' ;;
   *"issues/comments/504"*) printf '{"user":{"login":"Mirrobot-Agent"},"body":"@mirrobot-agent self note","issue_url":"https://api.github.com/repos/Other/x/issues/14"}' ;;
+  # Inline review comments (/pulls/comments/N subjects).
+  *"pulls/comments/601"*) printf '{"user":{"login":"homeboss"},"body":"@mirrobot-agent what about this line?","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
+  *"pulls/comments/602"*) printf '{"user":{"login":"stranger"},"body":"@mirrobot-agent do it","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
+  *"pulls/comments/603"*) printf '{"user":{"login":"homeboss"},"body":"@mirrobot-agent and this one?","pull_request_url":"https://api.github.com/repos/Home/platform/pulls/9"}' ;;
+  *"pulls/comments/604"*) printf '{"user":{"login":"homeboss"},"body":"no token here","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
   *"/repos/Other/x/issues/11"*) printf '{"user":{"login":"contributor"},"body":"PR body text","pull_request":{}}' ;;
   *"/repos/Other/x/issues/12"*) printf '{"user":{"login":"stranger"},"body":"issue body"}' ;;
   *"/repos/Other/x/issues/13"*) printf '{"user":{"login":"homeboss"},"body":"issue body"}' ;;
@@ -2217,6 +2379,7 @@ case "$a" in
   *"/notifications?all=false"*) exit 0 ;;   # poll mode never used in fixtures
   *"--method PATCH /notifications/threads/"*) echo "ACK $a" >> "$ACK_LOG"; exit 0 ;;
   *"workflow run bot-reply-guest.yml"*) echo "DISPATCH $a" >> "$DISPATCH_LOG"; exit 0 ;;
+  *"workflow run bot-reply.yml"*) echo "DISPATCH $a" >> "$DISPATCH_LOG"; exit 0 ;;
 esac
 exit 0
 MOCKGH
@@ -2331,6 +2494,26 @@ check "mentions: mark-read before dispatch" yes "$(grep -q '^ACK' "$ACK_LOG" && 
 : > "$ACK_LOG"; : > "$DISPATCH_LOG"
 mention_pipeline "[$(notif 13 subscribed Other/x Other Issue 11 https://api.github.com/repos/Other/x/issues/comments/501)]"
 check "mentions: subscribed follow-up with token dispatched" yes "$(grep -q 'workflow run' "$DISPATCH_LOG" && echo yes || echo no)"
+
+# R: INLINE REVIEW COMMENTS (a /pulls/comments/N subject): the notification
+# path is their only entry (the pull_request_review_comment event runs the
+# PR's merge-commit workflow file). Foreign: guest lane, threadType=
+# review-comment, commentId = the review comment id. Home: the HOME lane.
+notif_rc() { printf '{"id":%s,"reason":"mention","repository":{"full_name":"%s","owner":{"login":"%s"}},"subject":{"type":"PullRequest","url":"https://api.github.com/repos/%s/pulls/%s","latest_comment_url":"https://api.github.com/repos/%s/pulls/comments/%s"}}' "$1" "$2" "$3" "$2" "$4" "$2" "$5"; }
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 51 Other/x Other 17 601)]" 2>/dev/null
+check "mentions: inline review comment by roster member dispatches the guest lane as review-comment" yes \
+  "$(grep -q 'bot-reply-guest.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=601' "$DISPATCH_LOG" && grep -q 'threadNumber=17' "$DISPATCH_LOG" && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 52 Other/x Other 17 602)]"
+check "mentions: inline review comment by stranger declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 54 Other/x Other 17 604)]"
+check "mentions: tokenless inline review comment declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 53 Home/platform Home 9 603)]"
+check "mentions: platform inline review comment dispatches the HOME lane as review-comment" yes \
+  "$(grep -q 'workflow run bot-reply.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=603' "$DISPATCH_LOG" && grep -q 'threadNumber=9' "$DISPATCH_LOG" && ! grep -q 'bot-reply-guest' "$DISPATCH_LOG" && echo yes || echo no)"
 rm -rf "$MSIM_DIR"
 
   fi
@@ -2365,6 +2548,11 @@ case "$a" in
   *"issues/comments/502"*) printf '{"user":{"login":"stranger"),"body":"@mirrobot-agent do my bidding","issue_url":"https://api.github.com/repos/Other/x/issues/12"}' ;;
   *"issues/comments/503"*) printf '{"user":{"login":"homeboss"},"body":"no mention token at all","issue_url":"https://api.github.com/repos/Other/x/issues/13"}' ;;
   *"issues/comments/504"*) printf '{"user":{"login":"Mirrobot-Agent"},"body":"@mirrobot-agent self note","issue_url":"https://api.github.com/repos/Other/x/issues/14"}' ;;
+  # Inline review comments (/pulls/comments/N subjects).
+  *"pulls/comments/601"*) printf '{"user":{"login":"homeboss"},"body":"@mirrobot-agent what about this line?","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
+  *"pulls/comments/602"*) printf '{"user":{"login":"stranger"},"body":"@mirrobot-agent do it","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
+  *"pulls/comments/603"*) printf '{"user":{"login":"homeboss"},"body":"@mirrobot-agent and this one?","pull_request_url":"https://api.github.com/repos/Home/platform/pulls/9"}' ;;
+  *"pulls/comments/604"*) printf '{"user":{"login":"homeboss"},"body":"no token here","pull_request_url":"https://api.github.com/repos/Other/x/pulls/17"}' ;;
   *"/repos/Other/x/issues/11"*) printf '{"user":{"login":"contributor"},"body":"PR body text","pull_request":{}}' ;;
   *"/repos/Other/x/issues/12"*) printf '{"user":{"login":"stranger"},"body":"issue body"}' ;;
   *"/repos/Other/x/issues/13"*) printf '{"user":{"login":"homeboss"},"body":"issue body"}' ;;
@@ -2381,6 +2569,7 @@ case "$a" in
   *"/notifications?all=false"*) exit 0 ;;   # poll mode never used in fixtures
   *"--method PATCH /notifications/threads/"*) echo "ACK $a" >> "$ACK_LOG"; exit 0 ;;
   *"workflow run bot-reply-guest.yml"*) echo "DISPATCH $a" >> "$DISPATCH_LOG"; exit 0 ;;
+  *"workflow run bot-reply.yml"*) echo "DISPATCH $a" >> "$DISPATCH_LOG"; exit 0 ;;
 esac
 exit 0
 MOCKGH
@@ -2495,6 +2684,26 @@ check "mentions: mark-read before dispatch" yes "$(grep -q '^ACK' "$ACK_LOG" && 
 : > "$ACK_LOG"; : > "$DISPATCH_LOG"
 mention_pipeline "[$(notif 13 subscribed Other/x Other Issue 11 https://api.github.com/repos/Other/x/issues/comments/501)]"
 check "mentions: subscribed follow-up with token dispatched" yes "$(grep -q 'workflow run' "$DISPATCH_LOG" && echo yes || echo no)"
+
+# R: INLINE REVIEW COMMENTS (a /pulls/comments/N subject): the notification
+# path is their only entry (the pull_request_review_comment event runs the
+# PR's merge-commit workflow file). Foreign: guest lane, threadType=
+# review-comment, commentId = the review comment id. Home: the HOME lane.
+notif_rc() { printf '{"id":%s,"reason":"mention","repository":{"full_name":"%s","owner":{"login":"%s"}},"subject":{"type":"PullRequest","url":"https://api.github.com/repos/%s/pulls/%s","latest_comment_url":"https://api.github.com/repos/%s/pulls/comments/%s"}}' "$1" "$2" "$3" "$2" "$4" "$2" "$5"; }
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 51 Other/x Other 17 601)]" 2>/dev/null
+check "mentions: inline review comment by roster member dispatches the guest lane as review-comment" yes \
+  "$(grep -q 'bot-reply-guest.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=601' "$DISPATCH_LOG" && grep -q 'threadNumber=17' "$DISPATCH_LOG" && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 52 Other/x Other 17 602)]"
+check "mentions: inline review comment by stranger declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 54 Other/x Other 17 604)]"
+check "mentions: tokenless inline review comment declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
+: > "$ACK_LOG"; : > "$DISPATCH_LOG"
+mention_pipeline "[$(notif_rc 53 Home/platform Home 9 603)]"
+check "mentions: platform inline review comment dispatches the HOME lane as review-comment" yes \
+  "$(grep -q 'workflow run bot-reply.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=603' "$DISPATCH_LOG" && grep -q 'threadNumber=9' "$DISPATCH_LOG" && ! grep -q 'bot-reply-guest' "$DISPATCH_LOG" && echo yes || echo no)"
 rm -rf "$MSIM_DIR"
 
 fi
@@ -2532,7 +2741,7 @@ if [ -f "$GUESTWF" ]; then
   check "guest lane: issue-body eyes branch"              yes "$(grep -q 'issues/\${THREAD_NUMBER}/reactions' "$GUESTWF" && echo yes || echo no)"
   check "guest lane: PR linked issues + cross-refs"       yes "$(grep -q 'closingIssuesReferences' "$GUESTWF" && grep -q '<cross_references>' "$GUESTWF" && echo yes || echo no)"
 fi
-check "handle-mentions dispatches the guest lane"      yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && ! grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+check "handle-mentions dispatches the guest lane, and the home lane only for a platform inline review comment" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'if \[ -n "\$review_comment_id" \] && \[ "\$is_platform" = 1 \]; then' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
 check "kit: KIT_REPO override supported"               yes "$(grep -q 'KIT_REPO:-\${GH_REPO' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
 # Kit review-memory repo qualification (live-caught: guest kits baked
 # review memory from the HOME repo's same-numbered PR).
@@ -2558,7 +2767,7 @@ home_prompt="$(SKILLS_DIR="$WORK/skills-context-home" bash "$SCRIPT_DIR/assemble
 guest_prompt="$(SKILLS_DIR="$WORK/skills-context-guest" bash "$SCRIPT_DIR/assemble-prompt.sh" bot-reply-guest)"
 check "context: home prints the thread-context channel"  yes "$(printf '%s' "$home_prompt" | grep -q '<thread_context>' && echo yes || echo no)"
 check "context: guest prints the thread-context channel" yes "$(printf '%s' "$guest_prompt" | grep -q '<thread_context>' && echo yes || echo no)"
-check "context: guest prints the summoner request block" yes "$(printf '%s' "$guest_prompt" | grep -q 'new-request-from-user' && echo yes || echo no)"
+check "context: both conversational prompts carry the request once, ahead of the context" yes "$(printf '%s' "$home_prompt" | grep -q 'THE REQUEST THAT TRIGGERED YOU' && printf '%s' "$guest_prompt" | grep -q 'THE REQUEST THAT TRIGGERED YOU' && ! printf '%s' "$home_prompt$guest_prompt" | grep -q 'new-request-from-user' && [ "$(printf '%s' "$home_prompt" | grep -n 'THE REQUEST THAT TRIGGERED YOU' | cut -d: -f1)" -lt "$(printf '%s' "$home_prompt" | grep -n '<thread_context>' | cut -d: -f1)" ] && echo yes || echo no)"
 # Lost-in-surgery tripwires (live-caught 2026-09-15: the guest-strip deletion
 # range swallowed two HOME steps; the audit then read the post-loss state as
 # ground truth and the wiring was removed as "vestigial"). These pin the
@@ -2632,7 +2841,7 @@ if [ -f "$GUESTWF" ]; then
   check "guest lane: issue-body eyes branch"              yes "$(grep -q 'issues/\${THREAD_NUMBER}/reactions' "$GUESTWF" && echo yes || echo no)"
   check "guest lane: PR linked issues + cross-refs"       yes "$(grep -q 'closingIssuesReferences' "$GUESTWF" && grep -q '<cross_references>' "$GUESTWF" && echo yes || echo no)"
 fi
-check "handle-mentions dispatches the guest lane"      yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && ! grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+check "handle-mentions dispatches the guest lane, and the home lane only for a platform inline review comment" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'if \[ -n "\$review_comment_id" \] && \[ "\$is_platform" = 1 \]; then' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
 check "kit: KIT_REPO override supported"               yes "$(grep -q 'KIT_REPO:-\${GH_REPO' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
 # Kit review-memory repo qualification (live-caught: guest kits baked
 # review memory from the HOME repo's same-numbered PR).
@@ -2658,7 +2867,7 @@ home_prompt="$(SKILLS_DIR="$WORK/skills-context-home" bash "$SCRIPT_DIR/assemble
 guest_prompt="$(SKILLS_DIR="$WORK/skills-context-guest" bash "$SCRIPT_DIR/assemble-prompt.sh" bot-reply-guest)"
 check "context: home prints the thread-context channel"  yes "$(printf '%s' "$home_prompt" | grep -q '<thread_context>' && echo yes || echo no)"
 check "context: guest prints the thread-context channel" yes "$(printf '%s' "$guest_prompt" | grep -q '<thread_context>' && echo yes || echo no)"
-check "context: guest prints the summoner request block" yes "$(printf '%s' "$guest_prompt" | grep -q 'new-request-from-user' && echo yes || echo no)"
+check "context: both conversational prompts carry the request once, ahead of the context" yes "$(printf '%s' "$home_prompt" | grep -q 'THE REQUEST THAT TRIGGERED YOU' && printf '%s' "$guest_prompt" | grep -q 'THE REQUEST THAT TRIGGERED YOU' && ! printf '%s' "$home_prompt$guest_prompt" | grep -q 'new-request-from-user' && [ "$(printf '%s' "$home_prompt" | grep -n 'THE REQUEST THAT TRIGGERED YOU' | cut -d: -f1)" -lt "$(printf '%s' "$home_prompt" | grep -n '<thread_context>' | cut -d: -f1)" ] && echo yes || echo no)"
 # Lost-in-surgery tripwires (live-caught 2026-09-15: the guest-strip deletion
 # range swallowed two HOME steps; the audit then read the post-loss state as
 # ground truth and the wiring was removed as "vestigial"). These pin the
@@ -3214,7 +3423,7 @@ if [ "$PARALLEL" = 1 ]; then
   ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
 check "body-chars: default parsed in fetch-pr-discussion" yes \
   "$(grep -q '"body-chars" // 4000' "$SCRIPT_DIR/fetch-pr-discussion.sh" && echo yes || echo no)"
-check "body-chars: clip applied to all four body sites" "4" \
+check "body-chars: clip applied to all six body sites" "6" \
   "$(grep -c 'clip((' "$SCRIPT_DIR/fetch-pr-discussion.sh" | tr -d ' ')"
 check "body-chars: issue-mode comments clip + patterns + budget" yes \
   "$(grep -q 'noisy' "$SCRIPT_DIR/../workflows/bot-reply.yml" && grep -q 'bodyChars' "$SCRIPT_DIR/../workflows/bot-reply.yml" && grep -q 'limComments' "$SCRIPT_DIR/../workflows/bot-reply.yml" && echo yes || echo no)"
@@ -3230,7 +3439,7 @@ section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
 check "body-chars: default parsed in fetch-pr-discussion" yes \
   "$(grep -q '"body-chars" // 4000' "$SCRIPT_DIR/fetch-pr-discussion.sh" && echo yes || echo no)"
-check "body-chars: clip applied to all four body sites" "4" \
+check "body-chars: clip applied to all six body sites" "6" \
   "$(grep -c 'clip((' "$SCRIPT_DIR/fetch-pr-discussion.sh" | tr -d ' ')"
 check "body-chars: issue-mode comments clip + patterns + budget" yes \
   "$(grep -q 'noisy' "$SCRIPT_DIR/../workflows/bot-reply.yml" && grep -q 'bodyChars' "$SCRIPT_DIR/../workflows/bot-reply.yml" && grep -q 'limComments' "$SCRIPT_DIR/../workflows/bot-reply.yml" && echo yes || echo no)"
@@ -4024,6 +4233,23 @@ else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
 posting_section
+fi
+section_end
+fi
+
+# ---- inline review-comment threads: context, reply, lifecycle, entry -------
+SECTION_NAME='inline review-comment threads (context, reply, lifecycle, entry)'
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
+review_thread_section
+  fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then
+review_thread_section
 fi
 section_end
 fi

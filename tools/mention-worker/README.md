@@ -37,7 +37,11 @@ JUNK audit lines, in Workers → Logs).
 the worker applies the **repo rules** (`GUEST_REPO_RULES` variable: ordered
 `glob:deny|allow`, last match wins, default allow, platform repo hard-wired
 deny) — a denied repo is acked + unsubscribed + skipped before any content
-fetch, so locally-handled repos never generate poller runs at all. Surviving
+fetch, so locally-handled repos never generate poller runs at all. One
+exception: an **inline review comment** on the platform repo is relayed,
+because no event workflow can carry it (the `pull_request_review_comment`
+event runs the PR's merge-commit workflow file and is read-only on fork
+PRs); the in-repo gauntlet routes it to the home lane. Surviving
 notifications get the content gauntlet: the worker fetches the triggering
 content (1 call) and checks bot-own identity, the author/requester
 allowlist, and the genuine `@mirrobot-agent` token. Declines are ACKED and

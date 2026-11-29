@@ -294,10 +294,24 @@ check "trim: the working-style part replaces iteration and context" yes \
   "$([ -f .github/prompts/parts/working-style.md ] && [ "$(grep -l '^working-style$' .github/prompts/manifests/*.manifest | wc -l | tr -d ' ')" = "7" ] && echo yes || echo no)"
 check "trim: severity is not loaded by the on-demand sets" "0" \
   "$(cat .github/prompts/manifests/agentlib-*.manifest .github/prompts/manifests/review-*-instructions.manifest | tr -d '\r' | grep -cx 'severity' || true)"
-check "trim: home bot-reply carries no duplicate trigger message" "0" \
-  "$(grep -cx 'trigger-message' .github/prompts/manifests/bot-reply.manifest || true)"
-check "trim: guest keeps the trigger message (review-request runs)" "1" \
-  "$(grep -cx 'trigger-message' .github/prompts/manifests/bot-reply-guest.manifest || true)"
+check "request: both conversational manifests carry the trigger message once, right after the identity" "2" \
+  "$(for m in bot-reply bot-reply-guest; do f=.github/prompts/manifests/$m.manifest; [ "$(grep -cx 'trigger-message' "$f" | tr -d ' ')" = 1 ] && [ "$(grep -n '^thread-identity$' "$f" | cut -d: -f1)" -gt 0 ] && [ "$(grep -A1 '^thread-identity$' "$f" | tail -1 | tr -d '\r')" = trigger-message ] && echo x; done | wc -l | tr -d ' ')"
+check "request: neither conversational mission repeats the request body" "0" \
+  "$(cat .github/prompts/parts/mission-agent.md .github/prompts/parts/mission-guest.md | grep -c 'NEW_COMMENT_BODY' || true)"
+check "request: both missions point the request ahead of the thread context" "2" \
+  "$(grep -l 'request at the top of this prompt' .github/prompts/parts/mission-agent.md .github/prompts/parts/mission-guest.md | wc -l | tr -d ' ')"
+check "threads: both missions teach the inline review-thread reply" "2" \
+  "$(grep -l 'post-inline-reply.sh' .github/prompts/parts/mission-agent.md .github/prompts/parts/mission-guest.md | wc -l | tr -d ' ')"
+check "ack: the first-review protocol keeps its ack alive" yes \
+  "$(grep -q 'edit it at each genuine milestone' .github/prompts/parts/protocol-first.md && echo yes || echo no)"
+check "ack: issue triage keeps its welcome ack and edits it when work runs long" yes \
+  "$(grep -q 'edit that same comment with a progress line' .github/prompts/parts/mission-analyst.md && echo yes || echo no)"
+check "ack: follow-up reviews post no ack" yes \
+  "$(grep -q 'Do NOT post an acknowledgment' .github/prompts/parts/protocol-followup.md && echo yes || echo no)"
+check "ack: discussion and inline threads are one edited comment, home included" yes \
+  "$(grep -q 'home included' .github/prompts/parts/communication.md && echo yes || echo no)"
+check "ack: conversation leaves the shape to the agent" yes \
+  "$(grep -q 'an ack and a separate deliverable, or one post that is the answer' .github/prompts/parts/communication.md && echo yes || echo no)"
 check "trim: compliance keeps its review memory" "2" \
   "$(for m in .github/prompts/manifests/compliance-*.manifest; do grep -qx 'previous-reviews' "$m" && grep -qx 'agent-review-history' "$m" && echo x; done | wc -l | tr -d ' ')"
 

@@ -1,4 +1,5 @@
 thread-identity
+trigger-message
 on-topic-guardrail
 scope-of-action
 identity

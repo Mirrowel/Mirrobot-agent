@@ -405,10 +405,10 @@ jobs:
       - name: React to trigger (lifecycle start)
         # "The bot listened" signal via the shared lifecycle script: eyes on
         # the triggering COMMENT when routed from one; eyes on the PR itself
-        # for auto-triggered and manual runs. Comments later transition to
-        # rocket (success) / confused (failure); PR/issue targets keep eyes
-        # by design. Cosmetic: never aborts the run. Skipped when fast-eyes
-        # (account mode) already posted - same login, same lifecycle.
+        # for auto-triggered and manual runs. Both targets transition to
+        # rocket (success) / confused (failure) at session end. Cosmetic:
+        # never aborts the run. Skipped when fast-eyes (account mode)
+        # already posted - same login, same lifecycle.
         continue-on-error: true
         if: (github.event_name == 'workflow_dispatch') && steps.fast_eyes.outputs.posted != 'true'
         env:
@@ -1111,23 +1111,36 @@ jobs:
           fi
 
       - name: Lifecycle reaction (session success)
-        # Comment targets: eyes -> rocket. PR/issue targets keep eyes by
-        # design (a rocket on the PR itself could read as endorsing it).
+        # The post that triggered the run gets the result emote: eyes ->
+        # rocket on a routed comment, the same transition on the PR itself
+        # for auto-triggered and review-request runs.
         continue-on-error: true
-        if: success() && (github.event_name == 'workflow_dispatch') && inputs.commentId != ''
+        if: success() && (github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           ROUTED_COMMENT_ID: ${{ inputs.commentId }}
-        run: bash /tmp/react.sh success comment "$ROUTED_COMMENT_ID"
+          PR_NUMBER: ${{ inputs.prNumber }}
+        run: |
+          if [ -n "$ROUTED_COMMENT_ID" ]; then
+            bash /tmp/react.sh success comment "$ROUTED_COMMENT_ID"
+          else
+            bash /tmp/react.sh success issue "$PR_NUMBER"
+          fi
 
       - name: Lifecycle reaction (session failure)
-        # Comment targets: eyes -> confused. PR/issue targets keep eyes.
+        # Eyes -> confused on the triggering post (comment, or the PR itself).
         continue-on-error: true
-        if: failure() && (github.event_name == 'workflow_dispatch') && inputs.commentId != ''
+        if: failure() && (github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           ROUTED_COMMENT_ID: ${{ inputs.commentId }}
-        run: bash /tmp/react.sh failure comment "$ROUTED_COMMENT_ID"
+          PR_NUMBER: ${{ inputs.prNumber }}
+        run: |
+          if [ -n "$ROUTED_COMMENT_ID" ]; then
+            bash /tmp/react.sh failure comment "$ROUTED_COMMENT_ID"
+          else
+            bash /tmp/react.sh failure issue "$PR_NUMBER"
+          fi
 
       - name: Verify AI Review Footers
         if: always() && (github.event_name == 'workflow_dispatch')

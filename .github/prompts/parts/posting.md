@@ -7,9 +7,10 @@ A body always goes to a file and is sent by a posting script; never inline it, n
 | Script | Use |
 |---|---|
 | `post-comment.sh <n> <body.md>` | comment on an issue or PR; prints `comment_id=` (`--no-footer` for acks and progress) |
-| `edit-comment.sh <comment-id> <body.md>` | rewrite a comment by id (`--footer` when the edit becomes the deliverable) |
+| `edit-comment.sh <comment-id> <body.md>` | rewrite a comment by id: a conversation comment by default, an inline review comment with `--review-comment`, a discussion comment by node id with `--discussion` (`--footer` when the edit becomes the deliverable) |
 | `post-review.sh <body.md> <comments.json> --event <EVENT>` | submit a review; resolves and verifies the SHA, validates anchors, appends the canonical blocks |
 | `post-inline.sh <path> <line> <body.md>` | one inline comment (`--file-level` for a whole-file remark) |
+| `post-inline-reply.sh <review-comment-id> <body.md>` | reply inside an inline review thread; prints `comment_id=` |
 | `post-discussion.sh <body.md>` | reply in a Discussion, anchored to the summon |
 | `post-compliance.sh`, `set-status.sh` | the compliance report and its commit status |
 | `edit-labels.sh`, `create-pr.sh`, `create-issue.sh` | labels, pull requests, issues |

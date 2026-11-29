@@ -32,7 +32,7 @@ Any change on a PR's side of the merge-base to a **protected path** is surfaced 
 
 ## Execution privilege
 
-- **Everything that thinks runs from the default branch.** Only two zero-secret marker/dispatcher workflows (the stub, the gate) execute from a PR's base branch (a platform rule, not ours) and their downstream dispatches always target main. A tampered base-branch copy's ceiling: review-timing control and status noise with a one-hour token.
+- **Everything that thinks runs from the default branch.** Only two zero-secret marker/dispatcher workflows (the stub, the gate) execute from a PR's base branch (a platform rule, not ours) and their downstream dispatches always target main. A tampered base-branch copy's ceiling: review-timing control and status noise with a one-hour token. The `pull_request_review_comment` event is deliberately unused: GitHub runs that workflow file from the PR's merge commit, so the inline review-comment lane is entered through the mention poller instead, which dispatches the default-branch workflow with the comment id.
 - **The bot identity's scopes are minimal by construction**: account PAT = `public_repo` only, no `workflow` scope (preserving GitHub's workflow-push rejection, bot-setup hard-fails the token otherwise); App = a four-permission set.
 - **Git auth rides an in-process extraheader**: never written to `.git/config`; `persist-credentials: false` on every checkout.
 

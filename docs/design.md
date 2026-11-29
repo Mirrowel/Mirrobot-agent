@@ -84,6 +84,12 @@ A quality ask ("check this PR out", "is this a good solution?") and a review ask
 
 The separation is enforced at the artifact level: no amount of diligence converts an opinion into a review, opinions carry no review markers (so FIRST/FOLLOW-UP tracking only ever sees real reviews), and the review protocol's rigor clauses explicitly do not apply to opinions. The rules live in `skills/opinion/body.md`, installed as the `mirrobot-opinion` skill and loaded by both conversational lanes only when a quality ask arrives.
 
+## Where an answer lands
+
+The 👀 on the triggering post is the first acknowledgment; a separate ack comment is optional, and the agent chooses the shape from the ask. In a Discussion thread and in an inline review thread the answer is **one comment in that thread** (the ack edited into the final reply), home included; on an issue or PR conversation at home a formal deliverable may land as its own post, while a guest session keeps one reply container everywhere. Reviews are the only two-artifact lane in every mode: a comment cannot be edited into a review object, so the ack and the review land separately and the ack closes by pointing at the review.
+
+Inline review comments reach the agent through the mention poller rather than a webhook: the `pull_request_review_comment` event runs the PR's merge-commit workflow file, so an event lane could not execute trusted code there. The agent is handed the review it was called in (whole, with its threads) and the thread it was called in (always shown, even resolved or outdated), and answers in that thread.
+
 ## Grades and labels
 
 One committed file, `.github/labels.txt`, is the whole palette. Agent Bootstrap seeds GitHub labels from it, and before each session the workflow fetches the repository's live labels once and renders exactly those into the prompt, classified by the file. The agent therefore applies only labels that exist, never lists them itself, and never creates one. No file means labeling is off.

@@ -2,7 +2,7 @@
 
 FIRST review: analyze the entire PR comprehensively. The diff file is the full change against the base branch.
 
-**Step 1: Acknowledge first.** Your very first action, before reading diff content: post a short, context-aware ack (reference the title or a key file) with `/tmp/post/post-comment.sh ${PR_NUMBER} /tmp/comment-body.md --no-footer`. A quick `wc -l` on the diff is fine; no file-by-file analysis before the ack.
+**Step 1: Acknowledge first.** Your very first action, before reading diff content: post a short, context-aware ack (reference the title or a key file) with `/tmp/post/post-comment.sh ${PR_NUMBER} /tmp/comment-body.md --no-footer`. A quick `wc -l` on the diff is fine; no file-by-file analysis before the ack. Keep its `comment_id`: the ack is a living progress post, so edit it at each genuine milestone as the review develops (Communication: the ack is alive).
 
 **Step 2: Collect findings file by file.** Analyze the changed files one by one, appending each finding as a JSON object to `/tmp/review_findings.jsonl` (path, line, optional start_line, severity, side, body). The scratchpad is your memory across turns. Do not filter yet.
 

@@ -24,8 +24,10 @@
 // PRE-FILTER GAUNTLET (deny-only, fail-open): before relaying anything, the
 // worker applies the GUEST_REPO_RULES repo filter FIRST (ordered
 // glob:deny|allow, last-match-wins, default allow, platform repo hard-wired
-// deny - identical semantics to handle-mentions.sh repo_allowed()), then
-// fetches the triggering content (1 call) and checks: bot-own
+// deny - identical semantics to handle-mentions.sh repo_allowed()), with
+// ONE exception: an inline review comment on the platform repo is relayed
+// (no webhook lane can carry it; the in-repo gauntlet routes it to the home
+// lane). Then it fetches the triggering content (1 call) and checks: bot-own
 // identity, author/requester allowlist (platform-repo collaborators +
 // FOREIGN_MENTIONS_USERS repo variable), and the genuine @mirrobot-agent
 // token. Declines are ACKED (mark-read) and NEVER wake Actions. Any
@@ -465,8 +467,18 @@ async function pollOnce(env, state, src) {
     // skip before any content fetch, ack + silence so plain follow-ups
     // never deliver (real mentions still break through; the local
     // instance's webhooks handle them).
+    // ONE EXCEPTION: an inline review comment (/pulls/comments/N subject)
+    // on the platform repo itself. No event lane can carry it (the
+    // pull_request_review_comment event runs the PR's merge-commit workflow
+    // file and is read-only on fork PRs), so this relay is its only entry
+    // everywhere; the in-repo gauntlet dispatches the HOME lane for the
+    // platform repo and the guest lane anywhere else. Rule denials of
+    // other repos keep their meaning.
     const nrepo = String(n.repository?.full_name || "");
-    if (guestRules.ok && !guestAllowed(nrepo, guestRules.value, env.PLATFORM_REPO)) {
+    const inlineComment = /\/pulls\/comments\/\d+$/.test(String(n.subject?.latest_comment_url || ""));
+    const isPlatform = nrepo.toLowerCase() === String(env.PLATFORM_REPO).toLowerCase();
+    const repoDenied = guestRules.ok && !guestAllowed(nrepo, guestRules.value, env.PLATFORM_REPO);
+    if (repoDenied && !(inlineComment && isPlatform)) {
       try {
         const ack = await gh(`/notifications/threads/${n.id}`, env.BOT_PAT, { method: "PATCH" });
         diag.declined.push(`${ref} rule=repo-deny`);

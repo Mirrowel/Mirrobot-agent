@@ -315,8 +315,8 @@ jobs:
           echo "THREAD_IDENTITY=Issue #$ISSUE_NUMBER \"$(printf '%s' "$title" | tr -d '\r\n')\" by @$author in $GITHUB_REPOSITORY." >> "$GITHUB_ENV"
 
       - name: React (lifecycle start)
-        # Eyes on the ISSUE itself - issue targets keep eyes by design
-        # (no terminal reaction; see react.sh).
+        # Eyes on the ISSUE that triggered the analysis; the terminal steps
+        # at the end of the job swap them for rocket/confused.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
@@ -438,3 +438,19 @@ jobs:
               fi
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Lifecycle reaction (session success)
+        # Eyes -> rocket on the issue that triggered the analysis.
+        continue-on-error: true
+        if: success()
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: bash /tmp/react.sh success issue "$ISSUE_NUMBER"
+
+      - name: Lifecycle reaction (session failure)
+        # Eyes -> confused on the issue that triggered the analysis.
+        continue-on-error: true
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: bash /tmp/react.sh failure issue "$ISSUE_NUMBER"

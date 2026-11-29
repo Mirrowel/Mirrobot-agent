@@ -7,7 +7,7 @@ The file-based body mandate applies identically: feed the body with `-F b=@/tmp/
 gh api graphql -f query='mutation($b: String!, $d: ID!, $r: ID) { addDiscussionComment(input: {discussionId: $d, body: $b, replyToId: $r}) { comment { id databaseId } } }' -F b=@/tmp/comment-body.md -F d="$DISCUSSION_NODE_ID" -F r="$DISCUSSION_REPLY_TO_NODE"
 ```
 When the reply anchor is empty (a new discussion's body, or the trigger comment could not be pinned), post top-level with the same mutation and `-F r=null` for the anchor argument. A top-level post is also legitimate when the answer serves the whole thread; say why in one line when you deviate.
-The mutation returns your comment's node `id`; remember it for edits. Edit your own comment (living ack):
+The mutation returns your comment's node `id`; remember it for edits. Edit your own comment (the living ack) with `/tmp/post/edit-comment.sh <node id> --discussion`, which is this mutation with the body from a file:
 ```bash
 gh api graphql -f query='mutation($b: String!, $c: ID!) { updateDiscussionComment(input: {commentId: $c, body: $b}) { comment { id } } }' -F b=@/tmp/comment-body.md -F c="<your comment node id>"
 ```

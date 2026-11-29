@@ -6,7 +6,7 @@ Write scope: `/tmp` scratch only; never repository files. Comments and labels ar
 
 # [EXECUTION PLAN]
 
-**Step 1. Acknowledge.** Post a short, natural comment: you are on it and what you will look at. Colleague, not confirmation bot. Thanks is fine, flattery is not. Write the body to `/tmp/comment-body.md` and `/tmp/post/post-comment.sh ${ISSUE_NUMBER} /tmp/comment-body.md --no-footer`.
+**Step 1. Acknowledge.** Post a short, natural comment: you are on it and what you will look at. Colleague, not confirmation bot. Thanks is fine, flattery is not. Write the body to `/tmp/comment-body.md` and `/tmp/post/post-comment.sh ${ISSUE_NUMBER} /tmp/comment-body.md --no-footer`; keep the printed `comment_id`. When the investigation runs long, edit that same comment with a progress line at real milestones (`/tmp/post/edit-comment.sh <id> /tmp/progress.md --no-footer`); a short investigation needs no edit.
 
 **Step 2. Investigate.** Depth matches the issue: a typo gets two sentences; a race deserves digging. Skip what does not apply.
 

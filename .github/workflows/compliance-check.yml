@@ -854,8 +854,8 @@ jobs:
       # Execute the AI compliance check
       - name: React to trigger (lifecycle start)
         # Eyes on the routed comment when one exists; eyes on the PR itself
-        # for manual runs. Comment targets transition to rocket/confused on
-        # session end; PR targets keep eyes by design.
+        # for manual runs. Both targets transition to rocket/confused on
+        # session end.
         continue-on-error: true
         if: github.event_name == 'workflow_dispatch' && steps.fast_eyes.outputs.posted != 'true'
         env:
@@ -985,20 +985,36 @@ jobs:
           fi
 
       - name: Lifecycle reaction (session success)
+        # The post that triggered the run gets the result emote: eyes ->
+        # rocket on a routed comment, the same transition on the PR itself
+        # for manual runs.
         continue-on-error: true
-        if: success() && github.event_name == 'workflow_dispatch' && inputs.commentId != ''
+        if: success() && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           ROUTED_COMMENT_ID: ${{ inputs.commentId }}
-        run: bash /tmp/react.sh success comment "$ROUTED_COMMENT_ID"
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          if [ -n "$ROUTED_COMMENT_ID" ]; then
+            bash /tmp/react.sh success comment "$ROUTED_COMMENT_ID"
+          else
+            bash /tmp/react.sh success issue "$PR_NUMBER"
+          fi
 
       - name: Lifecycle reaction (session failure)
+        # Eyes -> confused on the triggering post (comment, or the PR itself).
         continue-on-error: true
-        if: failure() && github.event_name == 'workflow_dispatch' && inputs.commentId != ''
+        if: failure() && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           ROUTED_COMMENT_ID: ${{ inputs.commentId }}
-        run: bash /tmp/react.sh failure comment "$ROUTED_COMMENT_ID"
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          if [ -n "$ROUTED_COMMENT_ID" ]; then
+            bash /tmp/react.sh failure comment "$ROUTED_COMMENT_ID"
+          else
+            bash /tmp/react.sh failure issue "$PR_NUMBER"
+          fi
 
       # ======================================================================
       # PHASE 6: POST-PROCESSING (OPTIONAL)
