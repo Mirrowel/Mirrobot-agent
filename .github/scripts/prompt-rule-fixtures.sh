@@ -346,6 +346,8 @@ check "merge: the mission calls the order a finish line, not a strategy" yes \
   "$(grep -q 'A merge order is a finish line, not a strategy' .github/prompts/parts/mission-agent.md && echo yes || echo no)"
 check "merge: the gate pins the head it reviewed and refuses bypass" yes \
   "$(grep -q -- '--match-head-commit' .github/prompts/parts/agentlib-merge.md && grep -q 'Never `--admin`' .github/prompts/parts/agentlib-merge.md && echo yes || echo no)"
+check "merge: the gate merges only from a CLEAN state the session reads itself" yes \
+  "$(grep -q 'mergeStateStatus: CLEAN' .github/prompts/parts/agentlib-merge.md && grep -q 'evaluated per viewer' .github/prompts/parts/agentlib-merge.md && echo yes || echo no)"
 check "merge: the brief's dispatch exception names the script; the guest brief has none" yes \
   "$(grep -q 'One exception, and only under a maintainer'"'"'s merge order: `/tmp/post/run-compliance.sh`' .github/prompts/security-brief.md && ! grep -q 'run-compliance' .github/prompts/security-brief-guest.md && echo yes || echo no)"
 check "merge: direct workflow dispatch stays denied in the permission profile" yes \

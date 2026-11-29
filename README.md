@@ -169,7 +169,7 @@ Then run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow
 
 ### 4. Gate merges (recommended)
 
-`Settings → Rules → Rulesets → New ruleset`, targeting your default branch: require a pull request before merging, and require the **`compliance-check`** status. Now nothing merges until the agent's audit passes. Leave "Restrict updates" off: with an admin-only bypass it deadlocks bot merges entirely.
+`Settings → Rules → Rulesets → New ruleset`, targeting your default branch: require a pull request before merging, and require the **`compliance-check`** status. Now nothing merges until the agent's audit passes. Two toggles to leave off: "Restrict updates" (with an admin-only bypass it deadlocks bot merges entirely) and "Require approval of the most recent reviewable push" (it is enforced even at zero required approvals, so after the bot pushes a fix its own approval can never cover its own push, and you cannot approve your own PR).
 
 With that ruleset in place you may tell the agent to merge a PR. It never merges on its own initiative, and under your order it still works the gate itself: its own approving review at the final head, the compliance status read, then the merge.
 
