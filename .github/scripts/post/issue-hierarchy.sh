@@ -60,14 +60,24 @@ def lst($n): (.nodes | map(ref) | join(", ")) + (if .totalCount > $n then " (+\(
 JQEOF
 
 fallback='(the hierarchy could not be read this run)'
+errfile=$(mktemp)
+trap 'rm -f "$errfile"' EXIT
 {
   printf '<issue_hierarchy>\n'
   # gh exits non-zero when the response carries errors beside its data (one
   # unknown number among valid ones); the data is still what is rendered.
-  resp=$(gh api graphql -f query="$query" 2>/dev/null || true)
+  if resp=$(gh api graphql -f query="$query" 2>"$errfile"); then
+    :
+  elif [ -n "$resp" ]; then
+    note "issue-hierarchy: gh reported an error beside usable data: $(tr '\n' ' ' < "$errfile" | cut -c1-300)"
+  else
+    resp=""
+    note "issue-hierarchy: read failed: $(tr '\n' ' ' < "$errfile" | cut -c1-300)"
+  fi
   out=""
   if [ -n "$resp" ] && printf '%s' "$resp" | jq -e '.data.repository' >/dev/null 2>&1; then
-    out=$(printf '%s' "$resp" | jq -r --argjson n "$MAXC" "$FILTER" 2>/dev/null) || out=""
+    out=$(printf '%s' "$resp" | jq -r --argjson n "$MAXC" "$FILTER" 2>"$errfile") || out=""
+    [ -z "$out" ] && note "issue-hierarchy: could not render the response: $(tr '\n' ' ' < "$errfile" | cut -c1-300)"
   fi
   [ -n "$out" ] && printf '%s\n' "$out" || printf '%s\n' "$fallback"
   printf '</issue_hierarchy>\n'
