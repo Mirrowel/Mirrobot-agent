@@ -22,11 +22,11 @@ A mention in an issue or PR thread (`@mirrobot`, `@mirrobot-agent`) → router d
 2. Re-fetch the comment by id; classify the thread (issue vs PR).
 3. PR threads get the full review context machinery (three-block discussion fetch (elevated own reviews, filtered own history, correlated thread context) plus diffs via the review kit if the ask is review-shaped).
 4. The **security brief + prompt assembly**, then one agent session.
-5. The agent may load **instruction sets** (the same playbooks the dedicated modes use, how to review and how to contribute) as instructions for a job, while bot-reply stays its own "person" with its own judgment. Compliance is never bot-reply's job.
+5. The agent may load **instruction sets** (the same playbooks the dedicated modes use: how to review, contribute, manage, work across repos, and the merge endpoint a maintainer's merge order ends through) as instructions for a job, while bot-reply stays its own "person" with its own judgment. Compliance is never bot-reply's job; under a merge order it may start the check (`/tmp/post/run-compliance.sh`, the one dispatch an agent session is allowed) and must read the result.
 
 **Posting and skills.** Deliverables go through `/tmp/post/` (comment, ack edit by id, discussion reply, review), so signatures and markers are never typed. The labels skill is installed but loaded only when the thread settles a grade; the Discussion skill is installed only when the thread is a Discussion, and the load report in the run summary names what was actually loaded.
 
-What it can do in one session: answer, investigate (read-only anywhere), run the review kit on any home PR, contribute code (branch → commits → PR, within scope-of-action rules), and post its deliverable as a top-level comment with the standard footer.
+What it can do in one session: answer, investigate (read-only anywhere), run the review kit on any home PR, contribute code (branch → commits → PR, within scope-of-action rules), post its deliverable as a top-level comment with the standard footer, and, under a maintainer's explicit merge order, carry a PR through the merge gate and merge it.
 
 It may also update a grade or conclusion label when a conversation settles one (the same shared grade rules as Issue Analysis and PR Review); otherwise it leaves labels alone. Guest sessions never label.
 

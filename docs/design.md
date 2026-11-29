@@ -39,7 +39,7 @@ Throughout, "dev" means *your integration branch, whatever it's named*: the bran
  PR ready to merge ──► someone comments /mirrobot-check ──► Router ──► Compliance Check
                                                                     │ posts compliance status + report
                                                                     │ BLOCKED / WARNINGS / COMPLIANT
- merge ──► branch protection requires the green compliance-check status
+  merge ──► the ruleset requires the green compliance-check status
 ```
 
 Key properties:
@@ -112,6 +112,8 @@ Around the grades:
 The agent grades and recommends; it does not decide. A decision (`accepted`, `Priority`) is the maintainer's, nobody's request changes a grade (only evidence does), and the agent may replace only its own grades (`severity:`, `value:`, `risk:`, `ai:`).
 
 Merging is the maintainers' decision alone. The agent may bring a pull request as close to mergeable as the work allows, but it never merges unless a maintainer explicitly tells it to; an author's, contributor's or outsider's ask, a passing mention, or its own initiative never count. Given that explicit order, the merge is a job like any other: the agent does the work it needs instead of answering yes or no.
+
+That order ends through the **merge endpoint**, one on-demand instruction set (`/tmp/instructions/merge.md`) that whichever strategy did the work hands off to. In order, each at the final head: the PR's state, the agent's own approving review of that head, fixes until that review approves, the compliance status read and understood, then `gh pr merge --match-head-commit`, never `--admin`. To get that status the agent may start the compliance check through `run-compliance.sh`, the one workflow dispatch it is ever allowed, always from the default branch; performing the check is still never its job. GitHub refusing the merge means "not ready", not "retry harder". The guest lane never merges and never dispatches.
 
 Where it runs: Issue Analysis and a first PR Review grade deliberately, a follow-up review re-checks lightly, Bot Reply may update a grade when a conversation settles one, and guest sessions never label. The rules live in `prompts/skills/labels/`: one body that explains ideas and levels and never names a label (the fixtures check that no prompt part or skill does), delivered **inline** in the lanes that always grade and as an installed **skill** in the lanes where a grade only sometimes comes up. A repository with a different label set therefore works unchanged: the agent maps each idea to the label that carries it there, and states the grade in its response even where no label exists for it.
 

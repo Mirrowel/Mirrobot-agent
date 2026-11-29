@@ -1287,6 +1287,9 @@ jobs:
           bash /tmp/assemble-prompt.sh agentlib-contribute   | envsubst "$IVARS" > /tmp/instructions/contribute.md
           SKILLS_ENVSUBST="$IVARS" bash /tmp/assemble-prompt.sh agentlib-manage | envsubst "$IVARS" > /tmp/instructions/manage.md
           bash /tmp/assemble-prompt.sh agentlib-cross-repo   | envsubst "$IVARS" > /tmp/instructions/cross-repo.md
+          # Merge endpoint: the finish line of any strategy under a maintainer's
+          # merge order. Home only (the guest lane never merges).
+          bash /tmp/assemble-prompt.sh agentlib-merge       | envsubst "$IVARS" > /tmp/instructions/merge.md
           # Review kit for this thread's own PR. The agent re-runs the same
           # script itself when reviewing any OTHER PR. KIT RESULT is exported
           # so the base prompt can point the agent at the right file.

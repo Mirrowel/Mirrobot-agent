@@ -587,6 +587,62 @@ SECTIONS_ALL=""
 SECTION_ACTIVE=1
 _SECTION_T0=0
 SECTION_NAME=""
+merge_endpoint_section() {
+  # run-compliance.sh is the one sanctioned dispatch path. Probed against a
+  # stub gh: the newest status wins, the dispatch is pinned to the default
+  # branch, a dry run touches nothing, and a wait is bounded.
+  local P="$SCRIPT_DIR/post" T="$WORK/merge-endpoint" out rc
+  mkdir -p "$T/stubbin"
+  cd "$T" || return 1
+  cat > "$T/stubbin/gh" <<'MERGEGH'
+#!/usr/bin/env bash
+# Answers with values gh's --jq has already applied; the statuses call
+# applies the real filter, because that parsing is part of the contract.
+printf '%s\n' "$*" >> "$MERGE_LOG"
+args="$*"; jqf=""
+while [ $# -gt 0 ]; do case "$1" in --jq) jqf=$2; shift 2 ;; *) shift ;; esac; done
+case "$args" in
+  *"pulls/7"*) printf 'abc1234def5678abc1234def5678abc1234def56\n' ;;
+  *"commits/"*"/statuses"*) jq -c "$jqf" "${MERGE_STATUSES:-/dev/null}" ;;
+  *"repo view"*|*"api repos/o/r "*) printf 'main\n' ;;
+  *"run list"*) printf 'https://example.test/run/1\n' ;;
+esac
+MERGEGH
+  chmod +x "$T/stubbin/gh"
+  printf '[]\n' > "$T/none.json"
+  printf '[{"id":1,"context":"compliance-check","state":"success","description":"All compliance checks passed"},{"id":9,"context":"other","state":"error"},{"id":2,"context":"compliance-check","state":"pending","description":"run /mirrobot-check when ready to merge"}]\n' > "$T/mixed.json"
+  printf '[{"id":5,"context":"compliance-check","state":"success","description":"All compliance checks passed","target_url":"https://example.test/report"}]\n' > "$T/success.json"
+  run() { MERGE_LOG="$T/gh.log" MERGE_STATUSES="$1" PATH="$T/stubbin:$PATH" bash "$P/run-compliance.sh" "${@:2}" 2>"$T/err"; }
+
+  out=$(run "$T/mixed.json" status 7 --repo o/r); rc=$?
+  check "merge: status reports the newest compliance status on the head" "compliance: pending head: abc1234def5678abc1234def5678abc1234def56" \
+    "$(printf '%s\n' "$out" | sed -n 1p)"
+  check "merge: status prints the description the agent must read" yes \
+    "$(printf '%s\n' "$out" | grep -q '^description: run /mirrobot-check when ready to merge$' && echo yes || echo no)"
+  out=$(run "$T/none.json" status 7 --repo o/r); rc=$?
+  check "merge: no status yet reads as none, not as an error" "compliance: none head: abc1234def5678abc1234def5678abc1234def56" \
+    "$(printf '%s\n' "$out" | sed -n 1p)"
+  : > "$T/gh.log"
+  out=$(run "$T/none.json" start 7 --repo o/r --dry-run); rc=$?
+  check "merge: a dry run names the dispatch and calls nothing" yes \
+    "$([ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q -- '--ref <default branch> -f pr_number=7$' && [ ! -s "$T/gh.log" ] && echo yes || echo no)"
+  : > "$T/gh.log"
+  out=$(run "$T/none.json" start 7 --repo o/r); rc=$?
+  check "merge: start dispatches the compliance workflow from the default branch" yes \
+    "$([ "$rc" = 0 ] && grep -q 'workflow run compliance-check.yml --repo o/r --ref main -f pr_number=7' "$T/gh.log" && echo yes || echo no)"
+  check "merge: start reports the run" yes \
+    "$(printf '%s\n' "$out" | grep -q '^compliance run started from main: https://example.test/run/1$' && echo yes || echo no)"
+  out=$(run "$T/success.json" wait 7 --repo o/r); rc=$?
+  check "merge: a wait on a finished status returns at once, with one result block" yes \
+    "$([ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^compliance: success ' && printf '%s\n' "$out" | grep -q '^report: https://example.test/report$' && printf '%s\n' "$out" | grep -q '^waited: 0s (1 poll)$' && [ "$(printf '%s\n' "$out" | grep -c '^compliance: ')" = 1 ] && echo yes || echo no)"
+  out=$(run "$T/mixed.json" wait 7 --repo o/r --max-seconds 1); rc=$?
+  check "merge: a pending status never outlives the bound" yes \
+    "$([ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '^compliance: pending ' && printf '%s\n' "$out" | grep -q '^waited: 0s (1 poll)$' && echo yes || echo no)"
+  run "$T/mixed.json" wait 7 --repo o/r --max-seconds 500 >/dev/null; rc=$?
+  check "merge: a wait longer than one tool call is refused" "1" "$rc"
+  run "$T/mixed.json" start seven --repo o/r >/dev/null; rc=$?
+  check "merge: a non-numeric pull request is refused" "1" "$rc"
+}
 section_begin() { # name
   local n="$1"
   SECTIONS_ALL="$SECTIONS_ALL$n"$'\n'
@@ -4279,6 +4335,23 @@ else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
 review_thread_section
+fi
+section_end
+fi
+
+# ---- merge endpoint: run-compliance.sh against a stub gh --------------------
+SECTION_NAME='merge endpoint (compliance dispatch, bounded wait)'
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
+merge_endpoint_section
+  fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then
+merge_endpoint_section
 fi
 section_end
 fi

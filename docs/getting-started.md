@@ -91,9 +91,11 @@ That public pack is the one this agent is developed against; forks usually point
 
 For the compliance audit to actually *block* merges, make it a required status check:
 
-1. `Settings → Branches → Branch protection rule` for your default branch.
-2. Require status checks to pass → search for `compliance-check` → check it.
-3. While you're there: require a pull request before merging (the agent's reviews read better as suggestions on PRs), and **do not** add a "Restrict updates" rule with admin-only bypass; it deadlocks bot merges entirely.
+1. `Settings → Rules → Rulesets → New ruleset`, targeting your default branch (add `dev` there too if you use one).
+2. Require a pull request before merging, and require status checks to pass → search for `compliance-check` → check it.
+3. Leave "Restrict updates" off: with an admin-only bypass it deadlocks bot merges entirely.
+
+With that in place you may tell the agent to merge a PR (`@mirrobot-agent merge`). It never merges on its own initiative, and under your order it still works the gate itself: its own approving review at the final head, the compliance status read, then the merge.
 
 ## Step 4, say hello
 

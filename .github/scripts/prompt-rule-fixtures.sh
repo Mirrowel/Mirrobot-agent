@@ -334,6 +334,25 @@ pc_out=$(PATH="$TMP/ghbin:$PATH" bash .github/scripts/post/post-comment.sh 42 "$
 check "fix: post-comment extracts the id from the URL" "comment_id=123456" \
   "$(printf '%s\n' "$pc_out" | grep '^comment_id=')"
 
+# Merge endpoint: one on-demand set, reached only under a merge order, with
+# one sanctioned dispatch path.
+check "merge: the endpoint is its own set" yes \
+  "$([ -f .github/prompts/parts/agentlib-merge.md ] && [ "$(grep -cx 'agentlib-merge' .github/prompts/manifests/agentlib-merge.manifest | tr -d ' ')" = 1 ] && echo yes || echo no)"
+check "merge: the home lane writes the set, the guest lane does not" yes \
+  "$(grep -q 'assemble-prompt.sh agentlib-merge .* > /tmp/instructions/merge.md' .github/workflows/bot-reply.yml && ! grep -q 'agentlib-merge\|instructions/merge.md' .github/workflows/bot-reply-guest.yml && echo yes || echo no)"
+check "merge: brief, mission and contributor set name the same file" "3" \
+  "$(grep -l '/tmp/instructions/merge.md' .github/prompts/security-brief.md .github/prompts/parts/mission-agent.md .github/prompts/parts/agentlib-contribute.md | wc -l | tr -d ' ')"
+check "merge: the mission calls the order a finish line, not a strategy" yes \
+  "$(grep -q 'A merge order is a finish line, not a strategy' .github/prompts/parts/mission-agent.md && echo yes || echo no)"
+check "merge: the gate pins the head it reviewed and refuses bypass" yes \
+  "$(grep -q -- '--match-head-commit' .github/prompts/parts/agentlib-merge.md && grep -q 'Never `--admin`' .github/prompts/parts/agentlib-merge.md && echo yes || echo no)"
+check "merge: the brief's dispatch exception names the script; the guest brief has none" yes \
+  "$(grep -q 'One exception, and only under a maintainer'"'"'s merge order: `/tmp/post/run-compliance.sh`' .github/prompts/security-brief.md && ! grep -q 'run-compliance' .github/prompts/security-brief-guest.md && echo yes || echo no)"
+check "merge: direct workflow dispatch stays denied in the permission profile" yes \
+  "$(grep -q '"gh workflow\*": "deny"' .github/actions/bot-setup/permissions.example.json && echo yes || echo no)"
+check "merge: the compliance lane takes a dispatch with only the PR number" yes \
+  "$(grep -q 'empty for manual runs' .github/workflows/compliance-check.yml && echo yes || echo no)"
+
 # prune superseded prompt-cache generations (keep only the current key)
 ls -dt "$FIXROOT"/prompts-* 2>/dev/null | awk 'NR>1' | xargs -r rm -rf
 
