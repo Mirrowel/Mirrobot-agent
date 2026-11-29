@@ -856,9 +856,11 @@ jobs:
 
             # Hierarchy of the issues this PR closes (parent, sub-issues,
             # blockers): one read, additive; empty when nothing is linked.
+            # From the workspace, not the staged toolkit: this step runs
+            # before staging, and the workspace is the scrubbed base (main).
             hierarchy=""
             if [ -n "$issue_numbers" ]; then
-              hierarchy=$(bash /tmp/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" $issue_numbers 2>/dev/null || printf '(the hierarchy could not be read this run)\n')
+              hierarchy=$(bash .github/scripts/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" $issue_numbers || printf '(the hierarchy could not be read this run)\n')
             fi
 
 
@@ -959,8 +961,9 @@ jobs:
             echo "$references" >> "$GITHUB_ENV"
             echo "</cross_references>" >> "$GITHUB_ENV"
             # Hierarchy (parent, sub-issues, blocked-by): one read, additive -
-            # the builder prints its own block and never fails the step.
-            bash /tmp/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" "$THREAD_NUMBER" >> "$GITHUB_ENV" || printf '(the hierarchy could not be read this run)\n' >> "$GITHUB_ENV"
+            # the builder prints its own block and never fails the step. From
+            # the workspace: this step runs before the toolkit is staged.
+            bash .github/scripts/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" "$THREAD_NUMBER" >> "$GITHUB_ENV" || printf '(the hierarchy could not be read this run)\n' >> "$GITHUB_ENV"
             # Step 3: Write the footer
             echo "$CONTEXT_DELIMITER" >> "$GITHUB_ENV"
             # Plain issue thread: no formal reviews exist - keep the

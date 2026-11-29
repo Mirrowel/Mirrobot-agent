@@ -731,6 +731,64 @@ HIERGH
     "$(grep -q 'issue-hierarchy.sh" "\$REPO" \$closing_refs' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
   check "hierarchy: both tools live in the posting toolkit" yes \
     "$([ -f "$P/issue-hierarchy.sh" ] && [ -f "$P/link-issue.sh" ] && echo yes || echo no)"
+  # The home context step runs before the toolkit is staged, so nothing may
+  # reach for /tmp/post before the staging line (live-caught: the block fell
+  # back on every PR mention because the script was not there yet).
+  check "hierarchy: home bot-reply touches /tmp/post only after staging it" yes \
+    "$(stage=$(grep -n 'cp -r .github/scripts/post /tmp/post' "$SCRIPT_DIR/../workflows/bot-reply.yml" | head -1 | cut -d: -f1); first=$(grep -n '/tmp/post' "$SCRIPT_DIR/../workflows/bot-reply.yml" | head -1 | cut -d: -f1); [ -n "$stage" ] && [ -n "$first" ] && [ "$first" -ge "$stage" ] && echo yes || echo no)"
+}
+
+review_resolve_section() {
+  # Resolving review threads is identity-guarded: the stub answers a bot
+  # thread, a human thread and a resolved one; only the bot's unresolved
+  # thread may be resolved.
+  local P="$SCRIPT_DIR/post" T="$WORK/review-resolve" out rc
+  mkdir -p "$T/stubbin"
+  cd "$T" || return 1
+  cat > "$T/stubbin/gh" <<'RESOLVEGH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$RESOLVE_LOG"
+case "$*" in
+  *"reviewThreads"*) printf '%s\n' "$LIST_RESP" ;;
+  *"resolveReviewThread"*) printf '{"data":{}}\n' ;;
+  *"node(id:"*"PRRT_HUMAN"*) printf '{"data":{"node":{"isResolved":false,"comments":{"nodes":[{"author":{"login":"octocat"}}]}}}}\n' ;;
+  *"node(id:"*"PRRT_DONE"*) printf '{"data":{"node":{"isResolved":true,"comments":{"nodes":[{"author":{"login":"mirrobot-agent"}}]}}}}\n' ;;
+  *"node(id:"*"PRRT_BOT"*) printf '{"data":{"node":{"isResolved":false,"comments":{"nodes":[{"author":{"login":"Mirrobot-Agent"}}]}}}}\n' ;;
+  *) printf '{"data":{"node":null}}\n' ;;
+esac
+RESOLVEGH
+  chmod +x "$T/stubbin/gh"
+  export LIST_RESP='{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_BOT","isResolved":false,"isOutdated":false,"path":"src/app.py","line":12,"comments":{"nodes":[{"author":{"login":"mirrobot-agent"}}]}},{"id":"PRRT_HUMAN","isResolved":false,"isOutdated":true,"path":"README.md","line":3,"comments":{"nodes":[{"author":{"login":"octocat"}}]}}]}}}}}'
+  run() { RESOLVE_LOG="$T/gh.log" BOT_NAMES_JSON="${RESOLVE_BOTS:-[\"mirrobot-agent\",\"mirrobot-agent[bot]\"]}" PATH="$T/stubbin:$PATH" bash "$@" 2>"$T/err"; }
+
+  out=$(run "$P/resolve-thread.sh" list 7 --repo o/r)
+  check "threads: list names the bot's thread with its anchor" yes \
+    "$(printf '%s\n' "$out" | grep -qx 'THREAD PRRT_BOT resolved=no outdated=no author=mirrobot-agent at=src/app.py:12' && echo yes || echo no)"
+  check "threads: list flags a human's outdated thread" yes \
+    "$(printf '%s\n' "$out" | grep -qx 'THREAD PRRT_HUMAN resolved=no outdated=yes author=octocat at=README.md:3' && echo yes || echo no)"
+  : > "$T/gh.log"
+  out=$(run "$P/resolve-thread.sh" resolve PRRT_BOT --repo o/r)
+  check "threads: the bot's own unresolved thread resolves" "resolved: PRRT_BOT" "$(printf '%s\n' "$out")"
+  check "threads: the mutation is resolveReviewThread on that node" yes \
+    "$(grep -q 'resolveReviewThread(input: {threadId: \$t})' "$T/gh.log" && grep -q -- '-F t=PRRT_BOT' "$T/gh.log" && echo yes || echo no)"
+  run "$P/resolve-thread.sh" resolve PRRT_HUMAN --repo o/r >/dev/null; rc=$?
+  check "threads: a human's thread is refused" "1" "$rc"
+  check "threads: the refusal says whose thread it is" yes \
+    "$(grep -q "started by octocat, not by this agent" "$T/err" && echo yes || echo no)"
+  : > "$T/gh.log"
+  out=$(run "$P/resolve-thread.sh" resolve PRRT_DONE --repo o/r)
+  check "threads: an already resolved thread is left alone" "already resolved: PRRT_DONE" "$(printf '%s\n' "$out")"
+  check "threads: an already resolved thread costs no mutation" "0" "$(grep -c 'resolveReviewThread' "$T/gh.log" || true)"
+  RESOLVE_BOTS='[]' run "$P/resolve-thread.sh" resolve PRRT_BOT --repo o/r >/dev/null; rc=$?
+  check "threads: without an identity set nothing resolves" "1" "$rc"
+  run "$P/resolve-thread.sh" resolve not-a-thread --repo o/r >/dev/null; rc=$?
+  check "threads: a non-thread id is refused" "1" "$rc"
+  : > "$T/gh.log"
+  out=$(run "$P/resolve-thread.sh" resolve PRRT_BOT --repo o/r --dry-run)
+  check "threads: a dry run verifies the guard and performs no mutation" yes \
+    "$(printf '%s\n' "$out" | grep -qx 'mutation resolveReviewThread(threadId: PRRT_BOT)' && ! grep -q 'resolveReviewThread(input' "$T/gh.log" && echo yes || echo no)"
+  run "$P/resolve-thread.sh" list seven --repo o/r >/dev/null; rc=$?
+  check "threads: a non-numeric pull request is refused" "1" "$rc"
 }
 
 section_begin() { # name
@@ -4459,6 +4517,23 @@ else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
 hierarchy_section
+fi
+section_end
+fi
+
+# ---- review thread resolution: identity guard, list and resolve -----------
+SECTION_NAME='review thread resolution (list, resolve)'
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
+review_resolve_section
+  fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then
+review_resolve_section
 fi
 section_end
 fi
