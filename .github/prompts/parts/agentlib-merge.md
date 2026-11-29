@@ -6,7 +6,7 @@ Merge a pull request. Reached only under a maintainer's explicit merge order (th
 
 Each step must hold at the final head; a new head restarts the gate from step 2.
 
-1. **State.** `gh pr view <n> --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName`. A draft or a closed PR: stop and say so. Conflicts: resolve them (Strategy 4). Behind the base: bring it up to date (`gh pr update-branch <n>`).
+1. **State.** `gh pr view <n> --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName`. A draft or a closed PR: stop and say so. Conflicts: resolve them (Strategy 4). Behind the base: bring it up to date (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/update-branch`; `gh pr update-branch` is refused for the session token).
 2. **Review at this head** (Strategy 3, through the kit). Check your review memory first: your own APPROVE at this head stands; anything else, review now. Whatever you would not approve is your work list, not a note.
 3. **Fix until your verdict at the final head is APPROVE** (Strategy 4): implement, self-review, test, push, review again. Your pushes dismiss your earlier review; expected. A branch you cannot push to: post the findings and what the author must do, then stop.
 4. **Compliance.** `/tmp/post/run-compliance.sh status <n>`: `success` on the final head is done. Anything else: `start <n>`, then `wait <n>` until it prints a final state (about five calls, fifteen is the limit). Read the description, and the report behind it when there are warnings, as the brief requires. On `failure`: fix what is yours to fix and start again, or stop and say what blocks.
