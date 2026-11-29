@@ -17,7 +17,7 @@
 - **Configurable identity & summons**: the agent knows who it is and what summons it from `BOT_IDENTITIES` ∪ the live `/user` login (account mode), and answers to trigger stems from `BOT_TRIGGERS` (derived into `@stem`, `/stem-review`, `/stem-check`); the stock names apply only when nothing is set
 - **Open-triggering gate, opt-out**: `OPEN_TRIGGERING=false` limits on-demand summons (mentions + commands through the router) to collaborators and the `TRUSTED_AGENT_USERS` roster, with a visible decline notice; auto paths (PR auto-reviews, issues-opened analysis, cross-repo mentions with their own allowlist) stay open, and the check is zero API cost (association rides the event payload, the roster is a variable)
 - **Graceful pause ladder**: one kill switch (`AGENT_PAUSED`) plus per-part switches (`AGENT_PAUSED_PARTS_JSON`); the status stubs deliberately keep running so a paused agent never makes a PR mergeable
-- **Batteries in CI**: 816 security fixtures + 159 prompt structural checks run on every `.github/` change, so drift turns CI red
+- **Batteries in CI**: 829 security fixtures + 159 prompt structural checks run on every `.github/` change, so drift turns CI red
 
 ## Layers
 
@@ -116,8 +116,8 @@
 
 **Posting toolkit:**
 - Purpose: The one place that writes a GitHub artifact's identity tag, signature and coverage marker, and the only path that validates inline anchors before the API sees them
-- Location: `.github/scripts/post/` (`_lib.sh` plus fifteen scripts), staged under `/tmp/post` before the checkout in all five agent lanes
-- Pattern: bodies only from files; the SHA comes from `/tmp/head_sha.txt`, is verified as a real commit, and `--sha` overrides it for a deliberately different commit; inline comments are validated with POSIX awk against the PR diff (nearest commentable line on failure, `--file-level` fallback); `gh api` endpoints are relative because Git Bash rewrites a leading slash; review and compliance tags plus metadata markers are appended idempotently; `edit-labels.sh` validates names against the live labels (maintainer labels need `--allow-maintainer`); `set-status.sh` enforces the state enum, the 140-character description and an optional target URL; `artifact-footer.sh` prints the block for a hand-rolled post; `run-compliance.sh` (`status | start | wait`) is the one sanctioned workflow dispatch, pinned to the default branch, for a merge order's compliance step; `issue-hierarchy.sh` renders the read-only hierarchy block the context lanes append, and `link-issue.sh` (`show | add-subissue | remove-subissue | block | unblock`) is the write path, keeping node ids and GraphQL mutations inside the script; every script takes `--dry-run`
+- Location: `.github/scripts/post/` (`_lib.sh` plus sixteen scripts), staged under `/tmp/post` before the checkout in all five agent lanes
+- Pattern: bodies only from files; the SHA comes from `/tmp/head_sha.txt`, is verified as a real commit, and `--sha` overrides it for a deliberately different commit; inline comments are validated with POSIX awk against the PR diff (nearest commentable line on failure, `--file-level` fallback); `gh api` endpoints are relative because Git Bash rewrites a leading slash; review and compliance tags plus metadata markers are appended idempotently; `edit-labels.sh` validates names against the live labels (maintainer labels need `--allow-maintainer`); `set-status.sh` enforces the state enum, the 140-character description and an optional target URL; `artifact-footer.sh` prints the block for a hand-rolled post; `run-compliance.sh` (`status | start | wait`) is the one sanctioned workflow dispatch, pinned to the default branch, for a merge order's compliance step; `issue-hierarchy.sh` renders the read-only hierarchy block the context lanes append, and `link-issue.sh` (`show | add-subissue | remove-subissue | block | unblock`) is the write path, keeping node ids and GraphQL mutations inside the script; `resolve-thread.sh` (`list | resolve`) resolves one of the agent's own review threads and refuses a human's; every script takes `--dry-run`
 - Coupling: the review and compliance verifiers expect and repair the tags; bot-reply's review detection is marker-only
 
 **Split-trust scrub:**
@@ -195,7 +195,7 @@
 **Scrub Fixture Suite:**
 - Location: `.github/workflows/scrub-fixtures.yml`
 - Triggers: any `.github/` change
-- Responsibilities: The batteries, 816 security fixtures (`scrub-fixtures.sh`), 159 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
+- Responsibilities: The batteries, 829 security fixtures (`scrub-fixtures.sh`), 159 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast
 
 **Excerpts Refresh:**
 - Location: `.github/workflows/excerpts-refresh.yml`

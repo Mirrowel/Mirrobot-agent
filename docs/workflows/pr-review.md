@@ -46,6 +46,7 @@ Pipeline: bot-setup → metadata fetch (fail-closed on bogus numbers before any 
 - Ends in a verdict: **changes requested** (hard no, must-fix), **comment** (advisory, still blocks via dismissal semantics), or **approve**: approval requires a *positive* repository purpose (rank-blind: an admin's pointless PR gets no approval either).
 - First reviews post a living ack (progress-edited); follow-ups post only the review (no announcement noise).
 - Every posted review ends with footer markers carrying the reviewed head SHA; follow-up runs and the verify step both key off them.
+- A follow-up resolves the review threads it started once their finding is fixed: `post/resolve-thread.sh list` names the threads and their authors, `resolve` only accepts the agent's own (`PRRT_...`), and a human's thread stays open for them.
 
 **Posting and skills.** The review is submitted through `post-review.sh`, which resolves and verifies the SHA (a complete kit's pinned head for a kit PR, else the thread's), validates every inline anchor against the diff and appends the identity tag, signature and SHA marker. Labels are inline on both FIRST and FOLLOW-UP: a review that grades never depends on loading a skill.
 
