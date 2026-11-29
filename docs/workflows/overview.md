@@ -31,3 +31,4 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Reactions**: the post that triggered the run gets 👀 → 🚀/😕 everywhere: comments, inline review comments, PR and issue bodies, discussion subjects (GraphQL). The agent may add its own tasteful reactions.
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
 - **Review threads**: an inline review comment that mentions the bot is answered inside its own thread.
+
