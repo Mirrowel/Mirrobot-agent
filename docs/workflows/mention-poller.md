@@ -18,10 +18,10 @@ The platform's ears outside its home. Lets the agent answer genuine @mentions of
 A mention notification reaching the workflow is only the *start* of the vetting; `handle-mentions.sh` re-verifies everything, because the worker is untrusted relay logic:
 
 1. Reason filter, only `mention`, `review_requested`, `subscribed`, `comment` reasons survive; everything else is noise.
-2. Skip matrix, repos that *have* the platform installed handle their own mentions (the poller never double-serves the home repo); the account owner's repos without the platform are handled; strangers' repos are handled as guest sessions under guest rules. The one exception: an **inline review comment** on the home repo itself is sent to the home bot-reply lane, because no event workflow can carry it (the `pull_request_review_comment` event runs the PR's merge-commit workflow file and is read-only on fork PRs).
+2. Skip matrix, repos that *have* the platform installed handle their own mentions (the poller never double-serves the home repo, inline review comments included: home runs them through its own event stub); the account owner's repos without the platform are handled; strangers' repos are handled as guest sessions under guest rules. Inline review comments abroad arrive as ordinary mention notifications (`/pulls/comments/{id}` subjects), are fetched by id, and get the same gates; the guest lane replies inside the thread.
 3. Summoner allowlist, collaborators ∪ `FOREIGN_MENTIONS_USERS`, re-fetched live; the worker's say-so alone is worth nothing.
 4. Genuine-mention token check, the content actually contains a real `@account` mention.
-5. Only then: dispatch bot-reply in guest mode (or, for a home-repo inline review comment, the home lane with `threadType=review-comment`).
+5. Only then: dispatch bot-reply in guest mode.
 
 Declines are acknowledged (mark-read) and never wake Actions. Handled threads are **unsubscribed-on-engage**: the worker mutes the notification thread so plain follow-up chatter in a thread it already answered delivers nothing further; real mentions always break through.
 

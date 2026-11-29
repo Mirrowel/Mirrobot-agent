@@ -41,11 +41,10 @@ on:
       # the discussion itself is the trigger). Discussions have no REST
       # endpoints — every fetch/post in that mode is GraphQL.
       # review-comment = @mention inside an INLINE review comment on a PR
-      # diff (commentId = the review comment's id). Dispatched by
-      # mention-poller only: the pull_request_review_comment event runs the
-      # PR's merge-commit workflow file, so no event lane can carry it. The
-      # review and thread lead the thread context; the reply lands in that
-      # thread.
+      # diff (commentId = the review comment's id). Home runs are dispatched
+      # by the review-comment-trigger stub on the default branch; foreign
+      # runs by the mention poller (the guest lane). The review and thread
+      # lead the thread context; the reply lands in that thread.
       threadType:
         description: 'issue | discussion | discussion-new | review-comment'
         required: false

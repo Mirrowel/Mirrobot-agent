@@ -517,10 +517,39 @@ RTJSON
   bad=0
   check "review thread: the router never grows the merge-commit review-comment trigger" "0" \
     "$(grep -c 'pull_request_review_comment' "$WF/agent-router.yml" || true)"
-  check "review thread: the worker relays a platform inline comment" yes \
-    "$(grep -q 'inlineComment && isPlatform' "$SCRIPT_DIR/../../tools/mention-worker/worker.js" && echo yes || echo no)"
-  check "review thread: the poller dispatches the home lane for a platform inline comment and the guest lane elsewhere" yes \
-    "$(grep -q 'threadType=review-comment"; then' "$SCRIPT_DIR/handle-mentions.sh" && grep -q -- '-f "threadType=${thread_type:-}"' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+  # Home entry is the pull_request_review_comment signal + its workflow_run
+  # bridge: the signal holds no secrets and no checkout, dispatches directly
+  # when it can (same-repo PRs) and publishes one numeric comment id as the
+  # fallback for fork PRs, where GitHub gives it a read-only token. The
+  # bridge runs from the default branch, re-fetches that comment from the
+  # API and dispatches Bot Reply. Same accepted ceiling as the PR Review
+  # Trigger stub; the artifact is PR-influenced and never trusted.
+  STUB="$WF/review-comment-trigger.yml"
+  check "review thread: the signal subscribes to created review comments" yes \
+    "$(grep -q 'pull_request_review_comment:' "$STUB" && grep -q 'types: \[created\]' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal only routes PRs based on this repository" yes \
+    "$(grep -q 'BASE_REPO: \${{ github.event.pull_request.base.repo.full_name }}' "$STUB" && grep -q 'if \[ "\$BASE_REPO" != "\$GITHUB_REPOSITORY" \]' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal holds zero secrets and checks nothing out" yes \
+    "$(! grep -qE '\$\{\{[[:space:]]*secrets\.' "$STUB" && ! grep -q 'actions/checkout' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal's token is scoped to dispatch only" yes \
+    "$(grep -q '^  contents: read' "$STUB" && grep -q '^  actions: write' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal fast-paths the dispatch on the default branch" yes \
+    "$(grep -q 'if gh workflow run bot-reply.yml --repo "\$GITHUB_REPOSITORY" --ref "\$DEFAULT_BRANCH"' "$STUB" && grep -q 'threadType=review-comment' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal publishes its fallback only when the dispatch failed" yes \
+    "$(grep -q 'printf .%s. "\$COMMENT_ID" > "\$GITHUB_WORKSPACE/review-comment-id.txt"' "$STUB" && grep -q "if: steps.signal.outputs.fallback == 'true'" "$STUB" && grep -q 'name: review-comment-signal' "$STUB" && echo yes || echo no)"
+  check "review thread: the signal skips bot authors and demands a mention before doing anything" yes \
+    "$(grep -q "!endsWith(github.event.comment.user.login, '\[bot\]')" "$STUB" && grep -q "contains(github.event.comment.body, '@')" "$STUB" && echo yes || echo no)"
+  BRIDGE="$WF/review-comment-bridge.yml"
+  check "review thread: the bridge listens for the signal's completion" yes \
+    "$(grep -q 'workflow_run:' "$BRIDGE" && grep -q 'workflows: \["Inline Review Comment Router"\]' "$BRIDGE" && grep -q 'github.event.workflow_run.conclusion == .success.' "$BRIDGE" && echo yes || echo no)"
+  check "review thread: the bridge holds no checkout and no secrets" yes \
+    "$(! grep -qE '\$\{\{[[:space:]]*secrets\.' "$BRIDGE" && ! grep -q 'actions/checkout' "$BRIDGE" && echo yes || echo no)"
+  check "review thread: the bridge re-fetches the comment and re-derives the PR" yes \
+    "$(grep -q 'pulls/comments/\${COMMENT_ID}' "$BRIDGE" && grep -q 'pull_request_url' "$BRIDGE" && echo yes || echo no)"
+  check "review thread: the bridge dispatches on the default branch with the thread type" yes \
+    "$(grep -q 'gh workflow run bot-reply.yml --repo "\$GITHUB_REPOSITORY" --ref "\$DEFAULT_BRANCH"' "$BRIDGE" && grep -q 'threadType=review-comment' "$BRIDGE" && echo yes || echo no)"
+  check "review thread: the poller never dispatches the home lane" yes \
+    "$(! grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q -- '-f "threadType=${thread_type:-}"' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
   # Every lane ends with the result emote on the post that triggered it.
   for wf in pr-review compliance-check; do
     grep -q 'react.sh success issue' "$WF/$wf.yml" || bad=$((bad + 1))
@@ -2512,8 +2541,8 @@ mention_pipeline "[$(notif_rc 54 Other/x Other 17 604)]"
 check "mentions: tokenless inline review comment declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
 : > "$ACK_LOG"; : > "$DISPATCH_LOG"
 mention_pipeline "[$(notif_rc 53 Home/platform Home 9 603)]"
-check "mentions: platform inline review comment dispatches the HOME lane as review-comment" yes \
-  "$(grep -q 'workflow run bot-reply.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=603' "$DISPATCH_LOG" && grep -q 'threadNumber=9' "$DISPATCH_LOG" && ! grep -q 'bot-reply-guest' "$DISPATCH_LOG" && echo yes || echo no)"
+check "mentions: platform inline review comment stays with the home stub (poller denies the platform repo)" yes \
+  "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
 rm -rf "$MSIM_DIR"
 
   fi
@@ -2702,8 +2731,8 @@ mention_pipeline "[$(notif_rc 54 Other/x Other 17 604)]"
 check "mentions: tokenless inline review comment declined" yes "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
 : > "$ACK_LOG"; : > "$DISPATCH_LOG"
 mention_pipeline "[$(notif_rc 53 Home/platform Home 9 603)]"
-check "mentions: platform inline review comment dispatches the HOME lane as review-comment" yes \
-  "$(grep -q 'workflow run bot-reply.yml' "$DISPATCH_LOG" && grep -q 'threadType=review-comment' "$DISPATCH_LOG" && grep -q 'commentId=603' "$DISPATCH_LOG" && grep -q 'threadNumber=9' "$DISPATCH_LOG" && ! grep -q 'bot-reply-guest' "$DISPATCH_LOG" && echo yes || echo no)"
+check "mentions: platform inline review comment stays with the home stub (poller denies the platform repo)" yes \
+  "$([ ! -s "$DISPATCH_LOG" ] && echo yes || echo no)"
 rm -rf "$MSIM_DIR"
 
 fi
@@ -2741,7 +2770,7 @@ if [ -f "$GUESTWF" ]; then
   check "guest lane: issue-body eyes branch"              yes "$(grep -q 'issues/\${THREAD_NUMBER}/reactions' "$GUESTWF" && echo yes || echo no)"
   check "guest lane: PR linked issues + cross-refs"       yes "$(grep -q 'closingIssuesReferences' "$GUESTWF" && grep -q '<cross_references>' "$GUESTWF" && echo yes || echo no)"
 fi
-check "handle-mentions dispatches the guest lane, and the home lane only for a platform inline review comment" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'if \[ -n "\$review_comment_id" \] && \[ "\$is_platform" = 1 \]; then' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+check "handle-mentions dispatches the guest lane only (home inline summons belong to the workflow stub)" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && ! grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
 check "kit: KIT_REPO override supported"               yes "$(grep -q 'KIT_REPO:-\${GH_REPO' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
 # Kit review-memory repo qualification (live-caught: guest kits baked
 # review memory from the HOME repo's same-numbered PR).
@@ -2841,7 +2870,7 @@ if [ -f "$GUESTWF" ]; then
   check "guest lane: issue-body eyes branch"              yes "$(grep -q 'issues/\${THREAD_NUMBER}/reactions' "$GUESTWF" && echo yes || echo no)"
   check "guest lane: PR linked issues + cross-refs"       yes "$(grep -q 'closingIssuesReferences' "$GUESTWF" && grep -q '<cross_references>' "$GUESTWF" && echo yes || echo no)"
 fi
-check "handle-mentions dispatches the guest lane, and the home lane only for a platform inline review comment" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && grep -q 'if \[ -n "\$review_comment_id" \] && \[ "\$is_platform" = 1 \]; then' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
+check "handle-mentions dispatches the guest lane only (home inline summons belong to the workflow stub)" yes "$(grep -q 'workflow run bot-reply-guest.yml' "$SCRIPT_DIR/handle-mentions.sh" && ! grep -q 'workflow run bot-reply.yml' "$SCRIPT_DIR/handle-mentions.sh" && echo yes || echo no)"
 check "kit: KIT_REPO override supported"               yes "$(grep -q 'KIT_REPO:-\${GH_REPO' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
 # Kit review-memory repo qualification (live-caught: guest kits baked
 # review memory from the HOME repo's same-numbered PR).

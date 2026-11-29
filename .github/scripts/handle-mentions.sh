@@ -44,13 +44,14 @@
 #                           trust gate — not merely the PR author.
 #   8. dispatch           — bot-reply guest mode (capped per run).
 #
-# INLINE REVIEW COMMENTS (a /pulls/comments/N subject) have this notification
-# path as their ONLY entry, home or abroad: the pull_request_review_comment
-# event runs the PR's merge-commit workflow file and is read-only on fork
-# PRs, so no event-based lane can carry them. On the platform repo the
-# pipeline dispatches the HOME bot-reply lane (threadType=review-comment);
-# in any other allowed repo, the guest lane. The review comment is fetched
-# by id and passes the same bot-loop, roster and genuine-mention gates.
+# INLINE REVIEW COMMENTS (a /pulls/comments/N subject) reach this pipeline as
+# ordinary mention notifications abroad (probe-verified 2026-11-29: GitHub
+# does deliver them, reason `mention`). They are fetched by id from
+# /pulls/comments/{id} and pass the same bot-loop, roster and
+# genuine-mention gates; the guest lane replies in the thread. The platform
+# repo stays denied here: home inline mentions are routed by the
+# pull_request_review_comment stub on the default branch, never by this
+# poller.
 #
 # Contract:
 #   env: GH_TOKEN (account PAT with `notifications` scope for poll mode;
@@ -212,19 +213,13 @@ while read -r n; do
   esac
 
   # 2. guest repo rules — denied repos are locally handled (or unwanted).
-  # An INLINE review comment on the platform repo is the one exception: no
-  # local webhook lane can carry it (see the header), so the home bot-reply
-  # lane takes it through this pipeline. Rule denials of other repos keep
-  # their meaning (their own instance owns them).
+  # A /pulls/comments/N subject is an inline review comment abroad; the
+  # platform repo stays denied here (home has its own event stub).
   review_comment_id=""
   if [ "$reason" != "review_requested" ]; then
     review_comment_id=$(printf '%s' "${latest_url:-}" | sed -n 's:.*/pulls/comments/\([0-9][0-9]*\)$:\1:p')
   fi
-  repo_lc=$(printf '%s' "${repo:-}" | tr 'A-Z' 'a-z')
-  is_platform=0; [ "$repo_lc" = "${GITHUB_REPOSITORY,,}" ] && is_platform=1
-  if [ -n "$review_comment_id" ] && [ "$is_platform" = 1 ]; then
-    log "inline review comment in the platform repo $repo - the home lane takes it"
-  elif ! repo_allowed "$repo"; then
+  if ! repo_allowed "$repo"; then
     log "skip $reason in $repo (GUEST_REPO_RULES deny - local instance owns it)"
     mark_read "$id"; declined=$((declined + 1)); continue
   fi
@@ -410,20 +405,6 @@ while read -r n; do
   # notifications are user-scoped, dispatches are repo-write-scoped).
   if [ "$dispatched" -ge "$MAX_DISPATCH" ]; then
     log "cap reached ($MAX_DISPATCH) - @$trigger_author's $reason in $repo#$number skipped this run (already acked; re-mention to retry)."
-    continue
-  fi
-  if [ -n "$review_comment_id" ] && [ "$is_platform" = 1 ]; then
-    # Inline summon on the platform repo: the HOME lane (its own repository,
-    # its own prompt). threadType=review-comment makes the lane read the
-    # review comment and reply in its thread.
-    if GH_TOKEN="${DISPATCH_GH_TOKEN:-$GH_TOKEN}" gh workflow run bot-reply.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
-         -f "commentId=${comment_id:-}" -f "threadNumber=$number" -f "threadType=review-comment"; then
-      dispatched=$((dispatched + 1))
-      log "DISPATCHED home bot-reply: @$trigger_author inline review comment in $repo#$number"
-    else
-      log "dispatch FAILED for the inline review comment in $repo#$number"
-      failures=$((failures + 1))
-    fi
     continue
   fi
   if GH_TOKEN="${DISPATCH_GH_TOKEN:-$GH_TOKEN}" gh workflow run bot-reply-guest.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \

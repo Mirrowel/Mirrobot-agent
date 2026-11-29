@@ -6,6 +6,8 @@ One page per workflow. Each page covers: what triggers it, where it executes fro
 |---|---|---|
 | Agent Router | The single comment entrypoint, parses, dispatches exactly one target per match | [agent-router.md](agent-router.md) |
 | PR Review Trigger | Zero-secret stub: decides review-wanted, posts the pending marker, dispatches | [pr-review-trigger.md → merged into pr-review.md](pr-review.md) |
+| Inline Review Comment Router | Zero-secret signal: dispatches Bot Reply for an @mention in an inline review comment | [bot-reply.md](bot-reply.md) |
+| Inline Review Comment Bridge | `workflow_run` completion: finishes the dispatch for fork PRs (read-only tokens) | [bot-reply.md](bot-reply.md) |
 | PR Review | The reviewer agent, FIRST/FOLLOW-UP protocols, severity, verdicts | [pr-review.md](pr-review.md) |
 | Compliance Check | The end-of-life merge audit (`/mirrobot-check`) | [compliance-check.md](compliance-check.md) |
 | Compliance Gate | Redundant pending-marker poster, insurance against silent API outages | [compliance-gate.md](compliance-gate.md) |
@@ -19,7 +21,7 @@ One page per workflow. Each page covers: what triggers it, where it executes fro
 
 ## The shared lifecycle
 
-**Base-branch sync doctrine** (for the two workflows above that run from a PR's base branch): platform changes land on main; the integration branch ("dev" here, whatever yours is named) needs no per-batch sync; when it *should* be current (the stub or gate changed), sync with `git merge main` into it, never copy-commits. Full story: [design.md](../design.md#the-update-doctrine).
+**Base-branch sync doctrine** (for the stub and the gate above; the review-comment pair is in the table too): platform changes land on main; the integration branch ("dev" here, whatever yours is named) needs no per-batch sync; when it *should* be current (a stub or the gate changed), sync with `git merge main` into it, never copy-commits. Note the review-comment signal executes from a PR's **merge commit**, not its base, so a brand-new PR only carries it once its merge commit contains it; the bridge only starts firing once both files are on the default branch. Platform changes still land on main first. Full story: [design.md](../design.md#the-update-doctrine).
 
 Several mechanics repeat across the agent workflows; documented once here, referenced everywhere:
 
