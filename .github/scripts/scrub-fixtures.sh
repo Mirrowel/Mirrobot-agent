@@ -643,6 +643,96 @@ MERGEGH
   run "$T/mixed.json" start seven --repo o/r >/dev/null; rc=$?
   check "merge: a non-numeric pull request is refused" "1" "$rc"
 }
+
+hierarchy_section() {
+  # The hierarchy reader and linker are probed against a stub gh: the parser's
+  # rendering, the additive failure note, and one correct mutation per verb.
+  local P="$SCRIPT_DIR/post" T="$WORK/hierarchy" out rc
+  mkdir -p "$T/stubbin"
+  cd "$T" || return 1
+  cat > "$T/stubbin/gh" <<'HIERGH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HIER_LOG"
+[ -n "${HIER_FAIL:-}" ] && exit 1
+case "$*" in
+  *"mutation"*) printf '{"data":{}}\n' ;;
+  *"i5:"*) printf '%s\n' "$HIER_RESP_I5" ;;
+  *"a: issue"*) printf '{"data":{"repository":{"a":{"id":"ID_A"},"b":{"id":"ID_B"}}}}\n' ;;
+  *) printf '{"data":{"repository":{}}}\n' ;;
+esac
+HIERGH
+  chmod +x "$T/stubbin/gh"
+  export HIER_RESP_I5='{"data":{"repository":{"i5":{"number":5,"title":"Umbrella  work","state":"OPEN","parent":{"number":2,"title":"Big","state":"CLOSED"},"subIssuesSummary":{"total":2,"completed":1},"subIssues":{"totalCount":3,"nodes":[{"number":6,"title":"Piece A","state":"CLOSED"},{"number":7,"title":"Piece B","state":"OPEN"}]},"blockedBy":{"totalCount":1,"nodes":[{"number":9,"title":"Blocker","state":"OPEN"}]},"blocking":{"totalCount":0,"nodes":[]}},"i99":null}}}'
+  run() { HIER_LOG="$T/gh.log" PATH="$T/stubbin:$PATH" bash "$@" 2>"$T/err"; }
+
+  out=$(run "$P/issue-hierarchy.sh" o/r 5 99 --max-children 2)
+  check "hierarchy: the issue reads with its parent" yes \
+    "$(printf '%s\n' "$out" | grep -qx '  parent: #2 "Big" (closed)' && echo yes || echo no)"
+  check "hierarchy: sub-issues carry progress and the overflow count" yes \
+    "$(printf '%s\n' "$out" | grep -qx '  sub-issues (1/2 done): #6 "Piece A" (closed), #7 "Piece B" (open) (+1 more)' && echo yes || echo no)"
+  check "hierarchy: blockers render on their own line" yes \
+    "$(printf '%s\n' "$out" | grep -qx '  blocked by: #9 "Blocker" (open)' && echo yes || echo no)"
+  check "hierarchy: no blocking line when nothing is blocked by it" "0" \
+    "$(printf '%s\n' "$out" | grep -c '^  blocks:' || true)"
+  check "hierarchy: a title's runs of spaces collapse" yes \
+    "$(printf '%s\n' "$out" | grep -q '^#5 "Umbrella work" (open)$' && echo yes || echo no)"
+  check "hierarchy: an unknown number is named, not silently dropped" yes \
+    "$(printf '%s\n' "$out" | grep -qx '#99 not found or not visible' && echo yes || echo no)"
+  out=$(HIER_FAIL=1 run "$P/issue-hierarchy.sh" o/r 5)
+  check "hierarchy: a failed read still prints a well-formed block" yes \
+    "$(printf '%s\n' "$out" | grep -q '^(the hierarchy could not be read this run)$' && printf '%s\n' "$out" | grep -qx '</issue_hierarchy>' && echo yes || echo no)"
+  run "$P/issue-hierarchy.sh" not-a-repo 5 >/dev/null; rc=$?
+  check "hierarchy: a malformed repository is refused" "1" "$rc"
+  run "$P/issue-hierarchy.sh" o/r five >/dev/null; rc=$?
+  check "hierarchy: a non-numeric issue is refused" "1" "$rc"
+
+  : > "$T/gh.log"
+  out=$(run "$P/link-issue.sh" add-subissue 12 13 --repo o/r)
+  check "hierarchy: add-subissue links the child under the parent" "linked: #13 is now a sub-issue of #12" "$(printf '%s\n' "$out")"
+  check "hierarchy: add-subissue calls addSubIssue with both node ids" yes \
+    "$(grep -q 'addSubIssue(input: {issueId: \$a, subIssueId: \$b, replaceParent: \$r})' "$T/gh.log" && grep -q -- '-F a=ID_A -F b=ID_B -F r=false' "$T/gh.log" && echo yes || echo no)"
+  : > "$T/gh.log"
+  run "$P/link-issue.sh" add-subissue 12 13 --repo o/r --replace-parent >/dev/null
+  check "hierarchy: --replace-parent flips replaceParent" yes \
+    "$(grep -q -- '-F r=true' "$T/gh.log" && echo yes || echo no)"
+  for pair in "block:#12 cannot proceed until #13" "unblock:no longer blocks" "remove-subissue:no longer a sub-issue"; do
+    v=${pair%%:*}; want=${pair#*:}
+    : > "$T/gh.log"
+    out=$(run "$P/link-issue.sh" "$v" 12 13 --repo o/r)
+    check "hierarchy: $v reports the relation change" yes \
+      "$(printf '%s\n' "$out" | grep -qF "$want" && echo yes || echo no)"
+  done
+  : > "$T/gh.log"
+  out=$(run "$P/link-issue.sh" block 12 13 --repo o/r)
+  check "hierarchy: block calls addBlockedBy with the ordered pair" yes \
+    "$(grep -q 'addBlockedBy(input: {issueId: \$a, blockingIssueId: \$b})' "$T/gh.log" && echo yes || echo no)"
+  : > "$T/gh.log"
+  run "$P/link-issue.sh" add-subissue 12 12 --repo o/r >/dev/null; rc=$?
+  check "hierarchy: an issue cannot link to itself" "1" "$rc"
+  run "$P/link-issue.sh" block 12 13 --repo o/r --replace-parent >/dev/null; rc=$?
+  check "hierarchy: --replace-parent applies to add-subissue only" "1" "$rc"
+  : > "$T/gh.log"
+  out=$(run "$P/link-issue.sh" add-subissue 12 13 --repo o/r --dry-run)
+  check "hierarchy: a dry run names the mutation and calls nothing" yes \
+    "$(printf '%s\n' "$out" | grep -q 'addSubIssue(input: { issueId: <#12>, subIssueId: <#13>, replaceParent: false })' && [ ! -s "$T/gh.log" ] && echo yes || echo no)"
+  out=$(run "$P/link-issue.sh" show 5 --repo o/r)
+  check "hierarchy: show reads the block through the one reader" yes \
+    "$(printf '%s\n' "$out" | grep -q '^#5 "Umbrella work" (open)$' && echo yes || echo no)"
+
+  # Wiring: every lane that builds a thread context, and the kit, call the
+  # reader; the write tool lives in the toolkit only.
+  check "hierarchy: issue analysis reads the issue's hierarchy" yes \
+    "$(grep -q 'bash /tmp/post/issue-hierarchy.sh "\$GITHUB_REPOSITORY" "\$ISSUE_NUMBER"' "$SCRIPT_DIR/../workflows/issue-comment.yml" && echo yes || echo no)"
+  check "hierarchy: bot-reply reads it for an issue and for a PR's closed issues" "2" \
+    "$(grep -c 'post/issue-hierarchy.sh' "$SCRIPT_DIR/../workflows/bot-reply.yml" || true)"
+  check "hierarchy: the guest lane reads a PR's closed issues' hierarchy" yes \
+    "$(grep -q 'post/issue-hierarchy.sh "\$TARGET_REPO" \$closing' "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
+  check "hierarchy: the review kit carries it into the instruction sets" yes \
+    "$(grep -q 'issue-hierarchy.sh" "\$REPO" \$closing_refs' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
+  check "hierarchy: both tools live in the posting toolkit" yes \
+    "$([ -f "$P/issue-hierarchy.sh" ] && [ -f "$P/link-issue.sh" ] && echo yes || echo no)"
+}
+
 section_begin() { # name
   local n="$1"
   SECTIONS_ALL="$SECTIONS_ALL$n"$'\n'
@@ -4352,6 +4442,23 @@ else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then
 merge_endpoint_section
+fi
+section_end
+fi
+
+# ---- issue hierarchy: reader, linker, lane wiring --------------------------
+SECTION_NAME='issue hierarchy (read, link, wiring)'
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then
+hierarchy_section
+  fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then
+hierarchy_section
 fi
 section_end
 fi

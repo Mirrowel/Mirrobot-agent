@@ -355,6 +355,20 @@ check "merge: direct workflow dispatch stays denied in the permission profile" y
 check "merge: the compliance lane takes a dispatch with only the PR number" yes \
   "$(grep -q 'empty for manual runs' .github/workflows/compliance-check.yml && echo yes || echo no)"
 
+# Issue hierarchy: a skill where structure is managed, never in the guest lane.
+check "hierarchy: the skill is declared where issues are managed and discussed" "2" \
+  "$(for m in issue-comment bot-reply; do grep -qx 'skill:hierarchy' ".github/prompts/manifests/$m.manifest" && echo x; done | wc -l | tr -d ' ')"
+check "hierarchy: the guest lane declares no hierarchy skill" "0" \
+  "$(grep -lx 'skill:hierarchy' .github/prompts/manifests/bot-reply-guest.manifest | wc -l | tr -d ' ')"
+check "hierarchy: the skill has a meta, framing and body" yes \
+  "$(for f in meta.yml framing-skill.md body.md; do [ -f ".github/prompts/skills/hierarchy/$f" ] || exit 1; done && echo yes || echo no)"
+check "hierarchy: the skill teaches the tool, never raw mutations" yes \
+  "$([ "$(grep -c 'gh api graphql' .github/prompts/skills/hierarchy/body.md)" = 0 ] && grep -q '/tmp/post/link-issue.sh add-subissue' .github/prompts/skills/hierarchy/body.md && echo yes || echo no)"
+check "hierarchy: both missions name the block and the skill" "2" \
+  "$(for f in mission-agent mission-analyst; do p=.github/prompts/parts/$f.md; grep -q 'issue_hierarchy>' "$p" && grep -q 'mirrobot-hierarchy' "$p" && echo x; done | wc -l | tr -d ' ')"
+check "hierarchy: the analyst may link issues and says so" yes \
+  "$(grep -q 'issue links are yours to apply' .github/prompts/parts/mission-analyst.md && grep -q 'mirrobot-hierarchy' .github/prompts/parts/mission-analyst.md && echo yes || echo no)"
+
 # prune superseded prompt-cache generations (keep only the current key)
 ls -dt "$FIXROOT"/prompts-* 2>/dev/null | awk 'NR>1' | xargs -r rm -rf
 

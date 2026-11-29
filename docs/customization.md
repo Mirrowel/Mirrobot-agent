@@ -44,6 +44,7 @@ The rule of thumb: **always** needed in that lane goes in the parts; **sometimes
 | Discussion reply mechanics | `skills/discussions/body.md` |
 | Opinion mode (quality asks that are not reviews) | `skills/opinion/body.md` (the `mirrobot-opinion` skill) |
 | Reactions | `skills/reactions/body.md` (the `mirrobot-reactions` skill) |
+| Issue hierarchy (sub-issues, blocked-by) | `skills/hierarchy/body.md` (the `mirrobot-hierarchy` skill; the scripts own the GraphQL) |
 | Self-review tone | `appends/self-review-tone.md` (appended only when the PR author is one of the agent's identities) |
 
 ### Rules of the road

@@ -26,7 +26,7 @@ A mention in an issue or PR thread (`@mirrobot`, `@mirrobot-agent`) → router d
 
 **Posting and skills.** Deliverables go through `/tmp/post/` (comment, ack edit by id, discussion reply, review), so signatures and markers are never typed. The labels skill is installed but loaded only when the thread settles a grade; the Discussion skill is installed only when the thread is a Discussion, and the load report in the run summary names what was actually loaded.
 
-What it can do in one session: answer, investigate (read-only anywhere), run the review kit on any home PR, contribute code (branch → commits → PR, within scope-of-action rules), post its deliverable as a top-level comment with the standard footer, and, under a maintainer's explicit merge order, carry a PR through the merge gate and merge it.
+What it can do in one session: answer, investigate (read-only anywhere), run the review kit on any home PR, contribute code (branch → commits → PR, within scope-of-action rules), post its deliverable as a top-level comment with the standard footer, link issues into a hierarchy (sub-issue, blocked-by; `/tmp/post/link-issue.sh`), and, under a maintainer's explicit merge order, carry a PR through the merge gate and merge it.
 
 It may also update a grade or conclusion label when a conversation settles one (the same shared grade rules as Issue Analysis and PR Review); otherwise it leaves labels alone. Guest sessions never label.
 

@@ -7,7 +7,7 @@ The batteries. CI enforcement of every machine contract the rest of these docs d
 
 ## What runs
 
-1. **`scrub-fixtures.sh`** (~791 checks):
+1. **`scrub-fixtures.sh`** (~816 checks):
    - a fixture repository (branches: stale, evil, evil-merge, sync-content, sync-rollback, dev, autoload variants) with the actual scrub script run against each — built once per content key and snapshotted into the local template cache (see below);
    - the full taint matrix: direct modify → alarm, modify-then-revert → alarm, evil merge → alarm, stale base → explained note, platform-sync content → explained, rollback-below-fork → alarm, auto-load tampering → the same alarm (one mechanic for `.github` and everything an agent auto-loads);
    - the split-trust autoload matrix: dev-tip doctrine kept silently, dev-intermediate kept with era note, pre-fork rollback removed + quarantined, hostile skills/configs removed, trusted siblings kept, out-of-repo symlink targets never staged into quarantine;
@@ -15,7 +15,7 @@ The batteries. CI enforcement of every machine contract the rest of these docs d
    - workflow contracts: pipefail, pause gates, config-lifecycle waiters, stats discipline (no `--models`), plugin wiring, content-pack wiring and installer contracts, the plugin-SDK cache and boot-report contracts (only the SDK's paths cached, the listing never printed), the permission corpus (`permission-check.py`), deny-subset drift scope, bootstrap state-silence, share-filter sentinel, the YAML `#`-comment trap class, the stub-dispatch tripwires;
    - routing matrix, roster transforms, permission matrices (bash/read/edit/write deny patterns, ordered last-match-wins);
    - strict YAML (duplicate-key-rejecting loader) over every workflow and action file.
-2. **`prompt-rule-fixtures.sh`** (~130 checks) — **machine contracts only**:
+2. **`prompt-rule-fixtures.sh`** (~159 checks) — **machine contracts only**:
    - every manifest assembles and renders with no unresolved `${VAR}`;
    - every braced `${VAR}` placeholder in assembled prose is in its renderer's envsubst list — the lists are extracted from the workflows and the review kit at run time (single source, nothing duplicated in the battery);
    - every listed variable is defined in the dummy environment (onboarding aid for renderer changes);
