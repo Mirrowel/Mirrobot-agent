@@ -1,1 +1,1 @@
-C-status-only
+D-pr-only
