@@ -1304,6 +1304,7 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
     row yes "state: $wf resumes with the imported root" "$(grep -q 'opencode run --session "$SESSION_ROOT_ID"' "$WFF" && echo yes || echo no)"
     row yes "state: $wf splits system and turn channels" "$(grep -q 'assemble-prompt.sh --system' "$WFF" && grep -q 'assemble-prompt.sh --user' "$WFF" && echo yes || echo no)"
     row yes "state: $wf writes the context backup"      "$(grep -q '/tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf sends the turn message, not the backup" "$(grep -q 'opencode run --session \"\$SESSION_ROOT_ID\" - < /tmp/mirrobot-context/prompt.md' "$WFF" && grep -q 'opencode run - < /tmp/mirrobot-context/prompt.md' "$WFF" && echo yes || echo no)"
     row yes "state: $wf passes the standing-orders path" "$(grep -q 'standing-orders-path: /tmp/mirrobot/standing-orders.md' "$WFF" && echo yes || echo no)"
     row yes "state: $wf fails closed on unresolved prompt placeholders" "$(grep -q 'unresolved placeholder in' "$WFF" && echo yes || echo no)"
     row yes "state: $wf records state status and cursor" "$(grep -q -- '--status-out /tmp/state-status.json' "$WFF" && grep -q -- '--cursor-out /tmp/state-cursor.json' "$WFF" && echo yes || echo no)"
@@ -1311,7 +1312,7 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
     row yes "state: $wf builds the change delta"         "$(grep -q 'Build change delta' "$WFF" && grep -q 'build-delta.sh' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
-    row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
   else
     row no "state: $wf has no resume step"              "$(grep -q 'Restore compliance session state' "$WFF" && echo yes || echo no)"
   fi
