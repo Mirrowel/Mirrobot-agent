@@ -354,7 +354,6 @@ Compaction-only shape; keep project docs and memory off so a PR checkout cannot 
   "prompt_surface": { "default": "light" },
   "historian": {
     "disable": false,
-    "maxTokens": 8000,
     "two_pass": false,
     "opencode": { "model": "provider/cheap-model" }
   },
