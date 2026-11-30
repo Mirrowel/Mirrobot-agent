@@ -2,24 +2,25 @@
 """Mirrobot share-link decryptor + session viewer.
 
 Upstream opencode discontinued share links; the platform now produces
-encrypted session artifacts (MRB2) plus, optionally, live share URLs on
-our own worker. This tool decrypts both. Session payloads carry the raw
-`opencode export` family and a self-contained snapshot HTML (built by
-OpenShare's snapshot tools at export time). Decrypting offers to save them
-to a sessions/ folder beside this script and opens the snapshot straight
-from disk (file://); nothing is downloaded or written without consent.
+encrypted session archives (MRB3) plus, optionally, live share URLs on
+our own worker. This tool decrypts both and the legacy MRB2/MRB1 forms.
+An archive carries the raw `opencode export` family; a snapshot artifact
+is stored separately only when there is no live share (or when policy
+says so) and is fetched on demand. Decrypting offers to save them to a
+sessions/ folder beside this script and opens the snapshot straight from
+disk (file://); nothing is downloaded or written without consent.
 No viewer server, no ports, no dist, no node needed locally.
 
 Wire formats:
   MRB1.<b64>                    legacy: RSA-OAEP(share URL)
-  MRB2.<b64>.<b64>.<b64>        new: RSA-OAEP(AES key) . iv . AES-256-CBC
-                               payload (gzipped JSON). format=osh-passive
-                               carries {meta, exports, snapshot_html};
-                               kind=meta points at the Actions artifact
-                               (auto-fetched via gh) and may carry a live
-                               worker URL (opened directly); legacy
-                               kind=session items-only payloads are
-                               written as raw items (pre-snapshot era).
+  MRB2.<b64>.<b64>.<b64>        legacy: RSA-OAEP(AES key) . iv . AES-256-CBC
+  MRB3.<b64>                    current: xz payload, AES-256-CBC + HMAC,
+                               content key wrapped for the operator (RSA)
+                               and the workflow (SESSION_STATE_KEY).
+                               kind=meta points at the archive (and its
+                               optional snapshot) Actions artifacts;
+                               format=mirrobot-archive carries sessions.
+                               Legacy MRB2 payloads still decrypt.
 
 Usage:
   python decrypt_share_link.py                 # interactive TUI
@@ -73,8 +74,11 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+import mrb3
+
 BLOB_RE = re.compile(r"MRB1\.([A-Za-z0-9+/=]+)")
 BLOB2_RE = re.compile(r"MRB2\.([A-Za-z0-9+/=]+)\.([A-Za-z0-9+/=]+)\.([A-Za-z0-9+/=]+)")
+BLOB3_RE = re.compile(r"MRB3\.([A-Za-z0-9+/=]+)")
 CTX_RE = re.compile(r"^context:\s*(.+)$", re.MULTILINE)
 
 CONFIG_DIR = Path.home() / ".config" / "mirrobot"
@@ -274,18 +278,21 @@ def api_get(url: str, token: str | None) -> bytes:
 
 
 def fetch_artifact_enc(repo: str, run_id: str, name: str, token: str | None) -> bytes:
-    """Download a session-*.enc Actions artifact (zip) and return the .enc
-    payload bytes. Name matches by exact name or .enc suffix."""
+    """Download an Actions artifact (zip) and return the .enc payload bytes.
+    An explicit name matches exactly; without one, the first .enc is used
+    (legacy artifacts)."""
     runs = json.loads(api_get(
         f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts",
         token))
-    art = None
-    for a in runs.get("artifacts", []):
-        if a.get("name") == name or a.get("name", "").endswith(".enc"):
-            art = a
-            break
+    candidates = runs.get("artifacts", [])
+    art = next((a for a in candidates if a.get("name") == name), None) if name else None
+    if not art and not name:
+        for a in candidates:
+            if a.get("name", "").endswith(".enc"):
+                art = a
+                break
     if not art:
-        raise RuntimeError(f"artifact not found in run {run_id}")
+        raise RuntimeError(f"artifact not found in run {run_id}: {name or '(any .enc)'}")
     raw = api_get(art["archive_download_url"], token)
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         for n in zf.namelist():
@@ -298,34 +305,46 @@ def fetch_artifact_enc(repo: str, run_id: str, name: str, token: str | None) -> 
 # session library (plain files; snapshots open via file://)
 # ----------------------------------------------------------------------------
 
-def library_write(cfg: dict, payload: dict) -> tuple[Path, Path | None]:
+def library_write(cfg: dict, payload: dict,
+                  snapshot_html: str | None = None) -> tuple[Path, Path | None]:
     """Write one library entry: <lib>/<runid>-<sid>/ with meta.json,
-    exports/<session>.json and snapshot.html when the payload carries one.
-    Returns (entry_dir, snapshot_path_or_None)."""
+    exports/<session>.json and snapshot.html when one is supplied or the
+    legacy payload embeds it. Returns (entry_dir, snapshot_path_or_None)."""
     lib = Path(cfg["library_dir"])
     lib.mkdir(parents=True, exist_ok=True)
-    sid = str(payload.get("session_id") or "session")
-    run = str(payload.get("run_id") or "local")
+    fmt = payload.get("format")
+    inner = payload.get("meta") or {}
+    sid = str(inner.get("session_id") or payload.get("session_id") or "session")
+    run = str(inner.get("run_id") or payload.get("run_id") or "local")
     entry = lib / f"{run}-{sid[:16].replace('/', '_')}"
     if entry.exists():
         shutil.rmtree(entry, ignore_errors=True)
     entry.mkdir(parents=True)
 
-    meta = {k: payload.get(k) for k in
-            ("repo", "run_id", "session_id", "ts", "live", "snapshot", "snapshot_note")
-            if payload.get(k) is not None}
+    if fmt == "mirrobot-archive":
+        meta = {k: (inner.get(k) if inner.get(k) is not None else payload.get(k))
+                for k in ("repo", "run_id", "lane", "thread", "head", "ts",
+                          "session_id", "opencode_version", "live", "snapshot",
+                          "snapshot_artifact", "snapshot_note")
+                if (inner.get(k) is not None or payload.get(k) is not None)}
+        meta["session_id"] = sid
+        meta["run_id"] = run
+    else:
+        meta = {k: payload.get(k) for k in
+                ("repo", "run_id", "session_id", "ts", "live", "snapshot", "snapshot_note")
+                if payload.get(k) is not None}
     (entry / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
 
     snapshot: Path | None = None
-    if payload.get("format") == "osh-passive":
-        exports = payload.get("exports") or {}
+    if fmt in ("mirrobot-archive", "osh-passive"):
+        exports = payload.get("sessions") if fmt == "mirrobot-archive" else payload.get("exports")
         edir = entry / "exports"
         edir.mkdir()
-        for esid, export in exports.items():
+        for esid, export in (exports or {}).items():
             (edir / f"{esid}.json").write_text(
                 json.dumps(export, ensure_ascii=False), encoding="utf-8")
-        html = payload.get("snapshot_html")
+        html = snapshot_html if fmt == "mirrobot-archive" else payload.get("snapshot_html")
         if html:
             snapshot = entry / "snapshot.html"
             snapshot.write_text(html, encoding="utf-8")
@@ -381,6 +400,147 @@ def ask(question: str) -> bool:
         return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
     except (EOFError, OSError):
         return False
+
+
+def _decrypt_mrb3_bytes(blob: bytes, cfg: dict) -> dict:
+    """Operator-decrypt an MRB3 blob; returns the JSON payload."""
+    key = Path(cfg["private_key_path"])
+    if not key.exists():
+        raise RuntimeError(f"private key not found: {key}")
+    return json.loads(mrb3.open_operator(blob, key, find_openssl()).decode("utf-8"))
+
+
+def _fetch_snapshot_html(meta: dict, cfg: dict, token: str | None) -> str | None:
+    """Download and decrypt the stored snapshot artifact named in meta."""
+    name = meta.get("snapshot_artifact")
+    repo = str(meta.get("repo") or "")
+    run = str(meta.get("run_id") or "")
+    if not (name and repo and run and token):
+        return None
+    try:
+        blob = fetch_artifact_enc(repo, run, name, token)
+        key = Path(cfg["private_key_path"])
+        return mrb3.open_operator(blob, key, find_openssl()).decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001 - degrade to exports/live
+        print(f"snapshot artifact unavailable: {exc}")
+        return None
+
+
+def _present_archive(cfg: dict, archive: dict, snapshot_html: str | None,
+                     open_browser: bool, assume_yes: bool = False) -> bool:
+    """Offer to save one decrypted family archive and show its best view."""
+    meta = archive.get("meta") or {}
+    live = meta.get("live") or {}
+    sid = str(meta.get("session_id") or archive.get("session_id") or "?")
+    run = str(meta.get("run_id") or archive.get("run_id") or "?")
+    bits: list[str] = []
+    if meta.get("lane"):
+        bits.append(f"{meta['lane']}/{meta.get('thread') or '?'}")
+    bits += [f"session {sid}", str(meta.get("repo") or archive.get("repo") or "?"), f"run {run}"]
+    if live.get("url"):
+        bits.append(f"live share {live.get('status') or '?'}"
+                    f" (gated {'yes' if live.get('gated') else 'no'})")
+    bits.append(f"snapshot {'stored' if snapshot_html else (meta.get('snapshot') or 'none')}")
+    ctx = " | ".join(bits)
+    lib = Path(cfg["library_dir"])
+    what = "offline snapshot + exports" if snapshot_html else "session exports"
+    if not (assume_yes or ask(f"Save the {what} to {lib}?")):
+        print()
+        print("  decrypted: " + ctx)
+        print("  not saved. Re-run with --save to write it, or --open to write and view.")
+        return True
+    entry, snap = library_write(cfg, archive, snapshot_html)
+    if snap:
+        url = page_url(snap)
+        if open_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        show_result(url, ctx, open_browser)
+    elif live.get("url"):
+        # No stored page (auto + live): the live share is the viewer.
+        url = live["url"]
+        if open_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        show_result(url, ctx + " | live page", open_browser)
+    else:
+        note = meta.get("snapshot_note") or "no stored snapshot; session exports only"
+        show_result(page_url(entry), ctx + " | " + note, False)
+    append_log(cfg, page_url(entry), ctx)
+    return True
+
+
+def handle_mrb3_meta(payload: dict, cfg: dict, open_browser: bool,
+                     assume_yes: bool = False) -> bool:
+    """Handle the sealed meta blob from a run summary: live link + archive."""
+    repo = str(payload.get("repo") or "")
+    run = str(payload.get("run_id") or "")
+    live = payload.get("live") or {}
+    if not live and payload.get("url"):
+        live = {"url": payload.get("url"), "status": payload.get("share_status"),
+                "gated": payload.get("share_gated")}
+    artifact = payload.get("artifact")
+    bits: list[str] = []
+    if payload.get("lane"):
+        bits.append(f"{payload['lane']}/{payload.get('thread') or '?'}")
+    bits += [f"session {payload.get('session_id', '?')}", repo or "?", f"run {run or '?'}"]
+    if live.get("url"):
+        bits.append(f"live share {live.get('status') or '?'}"
+                    f" (gated {'yes' if live.get('gated') else 'no'})")
+    ctx = " | ".join(bits)
+    if live.get("url") and not artifact:
+        if open_browser:
+            try:
+                webbrowser.open(live["url"])
+            except Exception:
+                pass
+        show_result(live["url"], ctx, open_browser)
+        if cfg.get("persist"):
+            append_log(cfg, live["url"], ctx)
+        return True
+    if not artifact:
+        print("meta blob carries no session artifact")
+        return False
+    gh = find_gh()
+    token = gh_token(gh) if gh else os.environ.get("GITHUB_TOKEN")
+    if not token:
+        print("gh CLI/token needed to fetch the archive - decrypt the artifact file manually")
+        return bool(live.get("url"))
+    if not (assume_yes or ask(
+            f"Download and decrypt the session archive {artifact} from {repo} run {run}?")):
+        print("archive not downloaded. Re-run with --save to fetch and write it, "
+              "--open to fetch and view it, or download it manually.")
+        return bool(live.get("url"))
+    print(f"fetching archive {artifact} from {repo} run {run} ...")
+    try:
+        enc = fetch_artifact_enc(repo, run, artifact, token)
+        archive = _decrypt_mrb3_bytes(enc, cfg)
+    except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
+        print(f"archive fetch/decrypt failed: {exc}")
+        return bool(live.get("url"))
+    meta = archive.get("meta") or {}
+    snapshot_html = _fetch_snapshot_html(
+        {**payload, **{k: v for k, v in meta.items() if v is not None}}, cfg, token)
+    return _present_archive(cfg, archive, snapshot_html, open_browser, assume_yes=True)
+
+
+def handle_mrb3_archive(blob: bytes, cfg: dict, open_browser: bool,
+                        assume_yes: bool = False) -> bool:
+    """Handle a downloaded MRB3 archive file (magic bytes, not base64)."""
+    try:
+        archive = _decrypt_mrb3_bytes(blob, cfg)
+    except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}")
+        return False
+    meta = archive.get("meta") or {}
+    gh = find_gh()
+    token = gh_token(gh) if gh else os.environ.get("GITHUB_TOKEN")
+    snapshot_html = _fetch_snapshot_html(meta, cfg, token)
+    return _present_archive(cfg, archive, snapshot_html, open_browser, assume_yes)
 
 
 def handle_mrb2(m: re.Match, cfg: dict, open_browser: bool,
@@ -484,6 +644,20 @@ def handle_mrb2(m: re.Match, cfg: dict, open_browser: bool,
 
 def decrypt_flow(text: str, cfg: dict, open_browser: bool,
                  assume_yes: bool = False) -> bool:
+    m3 = BLOB3_RE.search(text)
+    if m3:
+        try:
+            raw = base64.b64decode(m3.group(1) + "=" * (-len(m3.group(1)) % 4))
+            payload = _decrypt_mrb3_bytes(raw, cfg)
+        except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
+            print(f"error: {exc}")
+            return False
+        if payload.get("kind") == "meta":
+            return handle_mrb3_meta(payload, cfg, open_browser, assume_yes)
+        if payload.get("format") == "mirrobot-archive":
+            return _present_archive(cfg, payload, None, open_browser, assume_yes)
+        print(f"unknown MRB3 payload kind: {payload.get('kind') or payload.get('format')}")
+        return False
     m2 = BLOB2_RE.search(text)
     if m2:
         return handle_mrb2(m2, cfg, open_browser, assume_yes)
@@ -586,6 +760,9 @@ def runs_blobs(gh: str, repo: str, run_id: int) -> list[tuple[str, str]]:
             if not name.endswith(".txt"):
                 continue
             text = zf.read(name).decode("utf-8", errors="replace")
+            for mm in BLOB3_RE.finditer(text):
+                found.append((mm.group(0), ""))
+                break
             for mm in BLOB2_RE.finditer(text):
                 found.append((mm.group(0), ""))
                 break
@@ -876,8 +1053,36 @@ def self_test() -> bool:
         out3 = decrypt_mrb2(BLOB2_RE.search(wire3), priv)
         assert out3["share_id"] == "ab" and out3["share_gated"] is True
 
-        print("self-test: OK (MRB1 round-trip, MRB2 osh-passive round-trip "
-              "+ interop, library write, legacy payload, meta payload)")
+        # --- MRB3 archive + meta round-trip (current format)
+        state_key = subprocess.run([openssl, "rand", "-hex", "64"], check=True,
+                                   capture_output=True, text=True).stdout.strip()
+        archive = {"format": "mirrobot-archive", "v": 3,
+                   "meta": {"repo": "t/r", "run_id": "43", "lane": "review",
+                            "thread": "pr-9", "session_id": "ses_M3",
+                            "opencode_version": "1.19.4", "snapshot": "offline",
+                            "snapshot_artifact": "snapshot-review-pr-9-43-1.enc",
+                            "live": None},
+                   "sessions": {"ses_M3": {"info": {"id": "ses_M3"}, "messages": []}}}
+        blob3 = mrb3.seal(json.dumps(archive).encode(), pub_pem, state_key)
+        assert blob3[:4] == b"MRB3"
+        assert mrb3.open_state(blob3, state_key) == json.dumps(archive).encode()
+        wire4 = "MRB3." + base64.b64encode(blob3).decode()
+        cfg3 = dict(DEFAULTS)
+        cfg3["library_dir"] = str(tdir / "lib3")
+        out4 = _decrypt_mrb3_bytes(blob3, {"private_key_path": str(priv)})
+        assert out4["format"] == "mirrobot-archive" and out4["meta"]["lane"] == "review"
+        entry3, snap3 = library_write(cfg3, out4, "<!doctype html><title>s3</title>")
+        assert snap3 and (entry3 / "exports" / "ses_M3.json").exists(), "MRB3 library write"
+        meta3 = {"v": 3, "kind": "meta", "repo": "t/r", "run_id": "43",
+                 "lane": "review", "thread": "pr-9", "artifact": "state-review-pr-9-43-1.enc",
+                 "snapshot_artifact": "snapshot-review-pr-9-43-1.enc",
+                 "live": {"url": "https://w/s/ab", "status": "completed", "gated": True}}
+        wire5 = "MRB3." + base64.b64encode(
+            mrb3.seal(json.dumps(meta3).encode(), pub_pem)).decode()
+        assert BLOB3_RE.search(wire5), "MRB3 wire regex mismatch"
+
+        print("self-test: OK (MRB1, MRB2 interop, MRB3 archive + meta, "
+              "library write, legacy payload)")
         return True
 
 
@@ -896,9 +1101,13 @@ def main(argv: list[str]) -> int:
             print(f"file not found: {path}")
             return 1
         want_open = "--open" in argv
-        ok = decrypt_flow(path.read_text(encoding="utf-8", errors="replace"),
-                          load_config(), want_open,
-                          want_open or "--save" in argv)
+        raw = path.read_bytes()
+        if raw[:4] == b"MRB3":
+            ok = handle_mrb3_archive(raw, load_config(), want_open, True)
+        else:
+            ok = decrypt_flow(raw.decode("utf-8", errors="replace"),
+                              load_config(), want_open,
+                              want_open or "--save" in argv)
         return 0 if ok else 1
     want_open = "--open" in argv
     want_save = "--save" in argv

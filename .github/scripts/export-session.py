@@ -1,44 +1,34 @@
 #!/usr/bin/env python3
-"""Passive session export: family exports + offline-viewable snapshot,
-sealed into an MRB2 Actions artifact. Always-on counterpart to optional
-live sharing; never fails the run - a visible warning is the failure
-signal.
+"""Passive session export: the family archive, plus an offline snapshot
+only when no live share exists. Never fails the run - a visible warning
+is the failure signal.
 
-Flow:
-  1. Resolve the newest ROOT session + its subagent family in the
-     opencode db; `opencode export` every member (native format).
-  2. Build a self-contained snapshot HTML:
-     - online: a live share exists (JSON lines in the OpenShare urlFile)
-       -> osh-snapshot.mjs pulls the snapshot from the worker;
-     - offline fallback: osh-snapshot-local.mjs builds it from the raw
-       exports with the viewer-dist release asset (no worker involved);
-     - degrade: raw exports only, snapshot null, note recorded.
-     Tools + dist come from the OpenShare repo at the ref the bundle URL
-     variable points at (absent = master). Never print secrets.
-  3. Seal {meta, exports, snapshot} with MRB2 (gzip + AES + RSA-OAEP)
-     -> session-<runid>.enc artifact + encrypted meta blob for the run
-     summary (share-link.enc + share-link.ctx + session-meta.txt).
+Objects per run:
+  - the family archive (state-<lane>-<thread>-<runid>-<attempt>.enc):
+    `opencode export` of the root session and every real subagent, xz
+    compressed and MRB3 sealed for the operator and the workflow;
+  - a snapshot artifact (snapshot-...enc), built and sealed only when
+    policy `auto` finds no live share (the offline replacement), or when
+    policy is `always`; retention is short and set by the workflow;
+  - a sealed meta blob in the run summary (artifact names, live share,
+    versions), never a plaintext URL.
 
-Env: SESSION_ARTIFACT_PUBKEY (repo secret), OPENSHARE_URL_FILE (plugin urlFile;
-JSON lines when the config sets urlFileFormat json - bare URLs also
-accepted), OPENSHARE_BUNDLE_URL (repo variable, ref source),
-OPENSHARE_CONFIG (the config secret, parsed in-memory for the share
-read-auth pair; used for snapshot login, never logged).
+The archive is the operator record and, once sessions are resumed, the
+workflow state. Env: SESSION_ARTIFACT_PUBKEY, SESSION_STATE_KEY (repo
+secrets), OPENSHARE_URL_FILE, OPENSHARE_BUNDLE_URL, OPENSHARE_CONFIG,
+OPENSHARE_SNAPSHOT (auto|always|never), MIRROBOT_LANE, MIRROBOT_THREAD.
 
 Requires: python3 (stdlib only) + openssl + opencode; node for snapshots.
-The artifact is decryptable by decrypt_share_link.py (MRB2).
+Decrypt with decrypt_share_link.py (MRB3; MRB2/MRB1 legacy still read).
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
-import gzip
 import io
 import json
 import os
 import re
-import secrets
 import sqlite3
 import subprocess
 import sys
@@ -49,54 +39,15 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-WIRE_PREFIX = "MRB2"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root (local runs)
+import mrb3  # noqa: E402 - sibling module, shipped next to this script
+
 OPENSHARE_REPO = "Mirrowel/OpenShare"
 DEFAULT_BUNDLE_URL = f"https://raw.githubusercontent.com/{OPENSHARE_REPO}/master/share-plugin/ci/openshare.js"
 TOOLS_ONLINE = ["tools/osh-snapshot.mjs", "tools/snapshot-builder.mjs"]
 TOOLS_OFFLINE = ["tools/osh-snapshot-local.mjs", "tools/snapshot-builder.mjs", "tools/osh-session.mjs"]
 UA = {"user-agent": "mirrobot-agent-passive/1.0"}
-
-
-# ----------------------------------------------------------------------------
-# MRB2 hybrid encryption (openssl subprocess; no third-party deps)
-# ----------------------------------------------------------------------------
-
-def openssl() -> str:
-    exe = shutil.which("openssl")
-    if not exe:
-        sys.exit("error: openssl not found on PATH")
-    return exe
-
-
-def mrb2_encrypt(payload: bytes, pub_pem: str) -> str:
-    """AES-256-CBC(payload) with RSA-OAEP(SHA-256)-wrapped key.
-
-    Wire format: MRB2.<b64(rsakey)>.<b64(iv)>.<b64(ct)>
-    """
-    key = secrets.token_bytes(32)
-    iv = secrets.token_bytes(16)
-    enc = subprocess.run(
-        [openssl(), "enc", "-aes-256-cbc", "-K", key.hex(), "-iv", iv.hex()],
-        input=payload, capture_output=True,
-    )
-    if enc.returncode != 0:
-        sys.exit(f"error: aes encrypt failed: {enc.stderr.decode(errors='replace').strip()}")
-    import tempfile
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as tf:
-        tf.write(pub_pem.encode() if isinstance(pub_pem, str) else pub_pem)
-        pubpath = tf.name
-    try:
-        wrap = subprocess.run(
-            [openssl(), "pkeyutl", "-encrypt", "-pubin", "-inkey", pubpath,
-             "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
-            input=key, capture_output=True,
-        )
-    finally:
-        os.unlink(pubpath)
-    if wrap.returncode != 0:
-        sys.exit(f"error: rsa wrap failed: {wrap.stderr.decode(errors='replace').strip()}")
-    b = base64.b64encode
-    return f"{WIRE_PREFIX}.{b(wrap.stdout).decode()}.{b(iv).decode()}.{b(enc.stdout).decode()}"
 
 
 # ----------------------------------------------------------------------------
@@ -158,15 +109,18 @@ def opencode_export(session_id: str, exe: str) -> dict:
 
 def session_family(db: Path, main_id: str) -> list[str]:
     """The main session plus every session in the db whose root ancestor is
-    the main session (subagent children, recursively)."""
+    the main session (subagent children, recursively). Magic Context's
+    hidden children (title prefix `magic-context-`) are excluded: their
+    state lives in context.db, and they must never reach the viewer."""
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
-        rows = con.execute("SELECT id, parent_id FROM session").fetchall()
+        rows = con.execute("SELECT id, parent_id, title FROM session").fetchall()
     except sqlite3.OperationalError:
         return [main_id]
     finally:
         con.close()
-    parent = {sid: (pid or None) for sid, pid in rows}
+    parent = {sid: (pid or None) for sid, pid, _ in rows}
+    titles = {sid: (title or "") for sid, _, title in rows}
 
     def root_of(sid: str) -> str:
         seen = set()
@@ -175,7 +129,9 @@ def session_family(db: Path, main_id: str) -> list[str]:
             sid = parent[sid]
         return sid
 
-    return [sid for sid in parent if sid == main_id or root_of(sid) == main_id]
+    return [sid for sid in parent
+            if (sid == main_id or root_of(sid) == main_id)
+            and not titles.get(sid, "").startswith("magic-context-")]
 
 
 # ----------------------------------------------------------------------------
@@ -385,6 +341,45 @@ def _short(ident: str) -> str:
     return ident[:6] + "…" if len(ident) > 6 else ident
 
 
+def _slug(value: str, fallback: str) -> str:
+    """Filesystem/artifact-safe token for a lane or thread name."""
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", (value or "").strip()).strip("-._")
+    return s[:64] or fallback
+
+
+def _opencode_version(path: str | None) -> str:
+    """The opencode binary's version, recorded in meta for diagnostics."""
+    exe = path or shutil.which("opencode")
+    if not exe:
+        return "unknown"
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, timeout=30)
+        line = (p.stdout or p.stderr).decode("utf-8", "replace").strip().splitlines()
+        return line[0][:80] if line else "unknown"
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return "unknown"
+
+
+# Import rewrites some of these from the exporting environment; they are
+# not part of a portable record (and stale permissions are a hazard).
+_STRIP_SESSION_FIELDS = {
+    "permission", "workspaceID", "workspace_id", "revert", "share",
+    "share_url", "cost", "tokens", "tokens_input", "tokens_output",
+    "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+}
+
+
+def _prepare_exports(exports: dict[str, dict]) -> dict[str, dict]:
+    """Strip per-environment session fields before sealing."""
+    for export in exports.values():
+        info = export.get("info")
+        if isinstance(info, dict):
+            for key in list(info):
+                if key in _STRIP_SESSION_FIELDS:
+                    info.pop(key, None)
+    return exports
+
+
 def main(argv: list[str]) -> int:
     # A previous attempt in the same job must not leave a stale failure note.
     try:
@@ -404,13 +399,29 @@ def main(argv: list[str]) -> int:
                          "single-run runner db; use explicitly on dev machines)")
     ap.add_argument("--plain", action="store_true",
                     help="debug: also write the unencrypted payload JSON")
+    ap.add_argument("--lane", default=os.environ.get("MIRROBOT_LANE", ""),
+                    help="lane name for the artifact/state key (review, compliance, issue, reply, guest)")
+    ap.add_argument("--thread", default=os.environ.get("MIRROBOT_THREAD", ""),
+                    help="thread name for the artifact/state key (pr-12, issue-8, discussion-9, ...)")
+    ap.add_argument("--attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
+    ap.add_argument("--head", default=os.environ.get("PR_HEAD_SHA", ""),
+                    help="thread head SHA at run time (diagnostics; empty for issues)")
+    ap.add_argument("--snapshot", default=os.environ.get("OPENSHARE_SNAPSHOT", "auto"),
+                    choices=["auto", "always", "never"],
+                    help="auto: offline snapshot only when no live share; always: also with a live share; never: no snapshot")
     args = ap.parse_args(argv[1:])
 
     pub = os.environ.get("SESSION_ARTIFACT_PUBKEY", "").strip()
     if not pub:
         sys.exit("error: SESSION_ARTIFACT_PUBKEY not set (repo secret)")
+    state_key = os.environ.get("SESSION_STATE_KEY", "").strip()
 
     warnings: list[str] = []
+    if not state_key:
+        msg = ("SESSION_STATE_KEY is not set: the archive has no workflow envelope, "
+               "so stateful resume is unavailable for this run")
+        warnings.append(msg)
+        print(f"::warning::{msg}")
     shares = parse_url_file(args.url_file)
     live = shares[0] if shares else None
     login, password = auth_pair()
@@ -438,9 +449,19 @@ def main(argv: list[str]) -> int:
         sys.exit(f"error: session family resolved empty for {sid} - refusing to ship an empty artifact")
     print(f"session: {sid} (newest ROOT in {db}); family: {len(family)} session(s)")
 
+    lane = _slug(args.lane, "local")
+    thread = _slug(args.thread, f"session-{sid[:8]}")
+    attempt = _slug(str(args.attempt), "1")
+    stem = f"{lane}-{thread}-{args.run_id}-{attempt}"
+    family_name = f"state-{stem}.enc"
+    snapshot_name = f"snapshot-{stem}.enc"
+    opencode_version = _opencode_version(args.opencode)
+    print(f"lane: {lane}; thread: {thread}; attempt: {attempt}; opencode: {opencode_version}")
+
     exports: dict[str, dict] = {}
     for fsid in family:
         exports[fsid] = opencode_export(fsid, args.opencode)
+    exports = _prepare_exports(exports)
     n_msgs = sum(1 for e in exports.values() for m in (e.get("messages") or []) if isinstance(m, dict))
     print(f"exported: {n_msgs} messages across {len(family)} session(s)")
 
@@ -473,80 +494,130 @@ def main(argv: list[str]) -> int:
         print(f"::warning::{msg}")
 
     workdir = Path(tempfile.mkdtemp(prefix="osh-passive-"))
-    snapshot_html: str | None = None
+    snapshot_path: Path | None = None
     snapshot_src = None
     snapshot_note = None
-    if live is not None:
+    policy = args.snapshot
+    if policy == "never":
+        snapshot_note = "snapshot disabled (OPENSHARE_SNAPSHOT=never)"
+    elif live is not None and policy == "auto":
+        # A live share replaces the stored page: the decryptor can rebuild
+        # or read it later, and the artifact quota stays free.
+        snapshot_note = "snapshot not stored: live share exists (policy auto)"
+    elif live is not None:
         snap = build_snapshot_online(live["url"], login, password, workdir)
         if snap:
-            snapshot_html = snap[0].read_text(encoding="utf-8", errors="replace")
-            snapshot_src = "online"
-    if snapshot_html is None:
-        snap2 = build_snapshot_offline(exports, workdir)
-        if snap2:
-            snapshot_html = snap2.read_text(encoding="utf-8", errors="replace")
-            snapshot_src = "offline"
-    if snapshot_src:
-        print(f"snapshot: {snapshot_src} ({len(snapshot_html)} bytes)")
+            snapshot_path, snapshot_src = snap[0], "online"
+        else:
+            snapshot_path = build_snapshot_offline(exports, workdir)
+            snapshot_src = "offline" if snapshot_path else None
+    else:
+        snapshot_path = build_snapshot_offline(exports, workdir)
+        snapshot_src = "offline" if snapshot_path else None
+    if snapshot_path:
+        print(f"snapshot: {snapshot_src} ({snapshot_path.stat().st_size} bytes)")
     elif not snapshot_note:
         snapshot_note = "snapshot unavailable (see notes above); raw exports intact"
 
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        openssl_path = mrb3.find_openssl()
+    except RuntimeError as exc:
+        sys.exit(f"error: {exc}")
 
-    payload = {
-        "format": "osh-passive",
-        "v": 2,
-        "repo": args.repo,
-        "run_id": str(args.run_id),
-        "session_id": sid,
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        **({"live": live} if live else {"live": None}),
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    snapshot_art_name = snapshot_name if snapshot_path else None
+    if snapshot_path:
+        snapshot_blob = mrb3.seal(snapshot_path.read_bytes(), pub, None, openssl_path)
+        snapshot_art = out / snapshot_name
+        snapshot_art.write_bytes(snapshot_blob)
+        print(f"snapshot artifact: {snapshot_art} ({snapshot_art.stat().st_size} bytes)")
+
+    archive = {
+        "format": "mirrobot-archive",
+        "v": 3,
+        "meta": {
+            "repo": args.repo,
+            "run_id": str(args.run_id),
+            "attempt": attempt,
+            "lane": lane,
+            "thread": thread,
+            "session_id": sid,
+            "head": args.head,
+            "ts": ts,
+            "opencode_version": opencode_version,
+            "artifact": family_name,
+            "snapshot": snapshot_src,
+            "snapshot_artifact": snapshot_art_name,
+            "snapshot_note": snapshot_note,
+            "live": live,
+        },
         "skills": {"loaded": loaded, "required": required},
-        "snapshot": snapshot_src,
-        **({"snapshot_note": snapshot_note} if snapshot_note else {}),
-        "exports": exports,
-        "snapshot_html": snapshot_html,
+        "sessions": exports,
     }
-    blob = mrb2_encrypt(gzip.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8")), pub)
-    art = out / f"session-{args.run_id}.enc"
-    art.write_text(blob + "\n", encoding="utf-8")
-    print(f"artifact: {art} ({art.stat().st_size} bytes encrypted)")
+    payload = json.dumps(archive, ensure_ascii=False).encode("utf-8")
+    blob = mrb3.seal(payload, pub, state_key or None, openssl_path)
+    art = out / family_name
+    art.write_bytes(blob)
+    print(f"archive: {art} ({art.stat().st_size} bytes, xz+MRB3)")
 
     meta_payload = json.dumps({
-        "v": 2,
+        "v": 3,
         "kind": "meta",
         "repo": args.repo,
         "run_id": str(args.run_id),
+        "attempt": attempt,
+        "lane": lane,
+        "thread": thread,
         "session_id": sid,
-        "artifact": art.name,
-        **({"url": live["url"], "share_id": live["id"], "share_status": live["status"],
-            "share_gated": live["gated"], "snapshot": snapshot_src} if live else {}),
+        "head": args.head,
+        "ts": ts,
+        "artifact": family_name,
+        "snapshot": snapshot_src,
+        "snapshot_artifact": snapshot_art_name,
+        "snapshot_note": snapshot_note,
+        "opencode_version": opencode_version,
+        "key_id": mrb3.state_key_id(state_key) if state_key else "",
+        "live": live,
     }, ensure_ascii=False).encode("utf-8")
-    meta_blob = mrb2_encrypt(meta_payload, pub)
+    meta_blob = mrb3.wire(mrb3.seal(meta_payload, pub, None, openssl_path))
 
     (out / "share-link.enc").write_text(meta_blob + "\n", encoding="utf-8")
     live_desc = (f"live={_short(live['id']) or live['url']} status={live['status'] or '?'} "
                  f"gated={'yes' if live['gated'] else 'no'}") if live else "live=none"
     (out / "share-link.ctx").write_text(
-        f"{args.repo} run {args.run_id}: {live_desc}, snapshot={snapshot_src or 'none'}",
+        f"{args.repo} run {args.run_id} ({lane}/{thread}): {live_desc}, "
+        f"snapshot={snapshot_src or 'none'}",
+        encoding="utf-8",
+    )
+    (out / "artifact-names.txt").write_text(
+        f"FAMILY={family_name}\n"
+        f"SNAPSHOT={snapshot_art_name or ''}\n"
+        f"LANE={lane}\n"
+        f"THREAD={thread}\n",
         encoding="utf-8",
     )
     meta = out / "session-meta.txt"
     meta_lines = [
-        f"session artifact (MRB2, decrypt with decrypt_share_link.py):",
-        f"MRB2 encrypted: {meta_blob}",
-        f"artifact: {art.name}",
+        "session archive (MRB3, decrypt with decrypt_share_link.py):",
+        f"MRB3 encrypted: {meta_blob}",
+        f"artifact: {family_name}",
+        f"snapshot artifact: {snapshot_art_name or 'none'}",
+        f"session: {sid} lane={lane} thread={thread} attempt={attempt}",
+        f"opencode: {opencode_version}",
         f"context: {live_desc}, snapshot={snapshot_src or 'none'}",
         f"skills loaded: {', '.join(loaded) if loaded else 'none'}",
     ]
+    if snapshot_note:
+        meta_lines.append(f"note: {snapshot_note}")
     meta_lines += [f"WARNING: {w}" for w in warnings]
     meta.write_text("\n".join(meta_lines) + "\n", encoding="utf-8")
     print(f"meta: {meta}")
 
     if args.plain:
-        plain = out / f"session-{args.run_id}.payload.json"
-        plain.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        plain = out / f"state-{stem}.payload.json"
+        plain.write_text(json.dumps(archive, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"debug plain: {plain}")
 
     shutil.rmtree(workdir, ignore_errors=True)

@@ -264,6 +264,11 @@ gh variable set GUEST_REPO_RULES -R <owner>/<platform-repo> --body "Owner/*:deny
 
 `false` disables the passive track entirely — no session export, no snapshot, no encrypted artifact at the end of the run. The passive artifact is the safety net for live sharing (and the only session record when live sharing is off); normally leave it on.
 
+### `OPENSHARE_SNAPSHOT`
+**Default:** `auto` (seeded). **Type:** enum (`auto`, `always`, `never`).
+
+Controls the stored snapshot artifact. `auto` stores one only when the run has **no live share**: the offline page replaces the live one, and a live share can be read or rebuilt later by the decryptor. `always` also builds and stores a page when a live share exists. `never` stores none; the family archive is still uploaded and the decryptor can build a page on demand from the archive (or read the live share). Stored snapshots are short-lived (7 days); the archive is kept for 90.
+
 ### `OPENSHARE_BUNDLE_URL`
 **Default:** absent (= the released master line of the [OpenShare](https://github.com/Mirrowel/OpenShare) repo). **Type:** URL.
 
@@ -318,7 +323,16 @@ gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when pr
 Present account token → account mode; else App pair → app mode; else workflows fail with a clear error.
 
 ### `SESSION_ARTIFACT_PUBKEY` (optional)
-RSA **public** key (PEM) sealing every passive session artifact and summary blob (hybrid `MRB2`: AES-256 payload, RSA-OAEP-wrapped key). Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` — generates the pair, sets the secret, keeps the private key locally. See [security.md](security.md#encrypted-session-sharing).
+RSA **public** key (PEM) sealing the session archive, the snapshot artifact and the summary blob. The current format (`MRB3`) compresses the payload with xz, encrypts it once with AES-256-CBC + HMAC-SHA256, and wraps the content key for the operator (RSA-OAEP); the same file carries a second wrap for the workflow under `SESSION_STATE_KEY`. Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` generates the pair, sets the secret and keeps the private key locally. See [security.md](security.md#encrypted-session-sharing).
+
+### `SESSION_STATE_KEY` (optional, required for resume)
+128 hex characters (64 bytes), used by workflows to open the same archive the operator opens with the RSA key. Two envelopes around one payload, not two copies: the state key can also open the operator copy, and the workflow envelope is what lets a later run restore the session. Generate once and store as a repo secret:
+
+```bash
+openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
+```
+
+Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (90 days), then replacing it.
 
 ### `OPENSHARE_CONFIG_JSON` (optional)
 Live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare): the complete OpenShare plugin config as one JSON object. `.github/plugins/openshare.ci.EXAMPLE.json` (committed) is the annotated template; the filled copy lives gitignored at `.github/plugins/openshare.ci.config.json` and is sealed into the secret:
@@ -343,7 +357,7 @@ Use a **scoped** CI token (reaches only its own shares; mint with your user's fu
 
 When set, bot-setup fetches the released OpenShare plugin bundle from the OpenShare repo, stages it under `~/.mirrobot-plugins/` with this config adjacent, and registers it in the opencode plugin array — every agent session then streams live to your worker. URLs never touch public logs. **Mid-run**, a background watcher posts the RSA-encrypted share link as a notice annotation (`MRB1.<blob>`) the moment the plugin creates the share — decrypt with `decrypt_share_link.py`, click, watch the session while it runs. At run end, the passive artifact + an encrypted meta blob (share URL, gate state, artifact name) land as described in [security.md](security.md#encrypted-session-sharing). The bundle download runs in the background with retries spread over a minute, because raw.githubusercontent.com rate-limits hosted runners in bursts; if it still fails, the run goes on without live sharing and says so in a warning. The config file is deleted right after boot, exactly like the opencode config. Absent = plugin dormant: no live sharing, but the passive encrypted session artifact is still produced on every run.
 
-Related variables: [`OPENSHARE_PASSIVE`](#openshare_passive) (opt out of the passive track) and [`OPENSHARE_BUNDLE_URL`](#openshare_bundle_url) (track the dev branch).
+Related variables: [`OPENSHARE_PASSIVE`](#openshare_passive) (opt out of the passive track), [`OPENSHARE_SNAPSHOT`](#openshare_snapshot) (stored snapshot policy) and [`OPENSHARE_BUNDLE_URL`](#openshare_bundle_url) (track the dev branch). Related secrets: [`SESSION_ARTIFACT_PUBKEY`](#session_artifact_pubkey-optional) (operator key) and [`SESSION_STATE_KEY`](#session_state_key-optional-required-for-resume) (workflow resume key).
 
 **Rotation:** share viewer password = edit the gitignored config, re-run the `gh secret set` line above. Token = rotate via the OpenShare API, update the config, re-seal.
 
@@ -361,5 +375,5 @@ Related variables: [`OPENSHARE_PASSIVE`](#openshare_passive) (opt out of the pas
 | Rename the bot | `BOT_IDENTITIES` + `BOT_TRIGGERS` |
 | Give the agent skills, plugins or a CLI | `CONTENT_PACKS` |
 | Private plugin | a private content pack: archive link in the `CONTENT_PACKS_PRIVATE` secret (`+ CONTENT_PACK_TOKEN` when the link needs authentication) |
-| Live session shares | `OPENSHARE_CONFIG_JSON` (+ `SESSION_ARTIFACT_PUBKEY` for the offline artifact) |
+| Live session shares | `OPENSHARE_CONFIG_JSON` (+ `SESSION_ARTIFACT_PUBKEY` for the archive and `SESSION_STATE_KEY` for resume) |
 | Agent follows me into other repos | `FOREIGN_MENTIONS_ENABLED` + `FOREIGN_MENTIONS_USERS` + PAT scopes + the worker |

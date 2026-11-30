@@ -123,7 +123,7 @@ Two optional companions, each enabling one feature:
 
 | Also copy | Enables |
 |---|---|
-| `decrypt_share_link.py` | Decrypting the agent's encrypted session artifacts locally: raw session exports + a self-contained snapshot page opened straight from disk. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. Live sharing (optional, [OpenShare](https://github.com/Mirrowel/OpenShare)) is documented in [configuration.md](docs/configuration.md#openshare_config_json-optional). |
+| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally: the raw session family plus the stored snapshot page, opened straight from disk. The archive downloads from the run named in the summary blob; the snapshot is fetched when the run stored one, otherwise the live share or the exports are used. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. Live sharing (optional, [OpenShare](https://github.com/Mirrowel/OpenShare)) is documented in [configuration.md](docs/configuration.md#openshare_config_json-optional). |
 | `tools/mention-worker/` | Cross-repo guest mode, the agent answering mentions in repos it's not installed in |
 
 ### 2. Pick an identity
@@ -201,7 +201,7 @@ Details: [configuration](docs/configuration.md) · [renaming](docs/customization
 
 Full reference with worked examples lives in [docs/configuration.md](docs/configuration.md). Summary:
 
-**Secrets** (`Settings → … → Secrets`): the minimal set is `OPENCODE_CONFIG_JSON` (with a `model` field, or add `OPENCODE_MODEL`), plus one identity pair. Optional: `OPENCODE_API_KEY` (provider key when it's not inside your config), `CONTENT_PACKS_PRIVATE` + `CONTENT_PACK_TOKEN` (private content packs), `SESSION_ARTIFACT_PUBKEY` (encrypted session artifacts; `python decrypt_share_link.py setup` does everything), `OPENSHARE_CONFIG_JSON` (live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare) — the whole plugin config as one secret, template at `.github/plugins/openshare.ci.EXAMPLE.json`; see [configuration.md](docs/configuration.md#openshare_config_json-optional)).
+**Secrets** (`Settings → … → Secrets`): the minimal set is `OPENCODE_CONFIG_JSON` (with a `model` field, or add `OPENCODE_MODEL`), plus one identity pair. Optional: `OPENCODE_API_KEY` (provider key when it's not inside your config), `CONTENT_PACKS_PRIVATE` + `CONTENT_PACK_TOKEN` (private content packs), `SESSION_ARTIFACT_PUBKEY` (encrypted session archives; `python decrypt_share_link.py setup` does everything), `SESSION_STATE_KEY` (lets runs resume the same archives; `openssl rand -hex 64`), `OPENSHARE_CONFIG_JSON` (live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare), the whole plugin config as one secret, template at `.github/plugins/openshare.ci.EXAMPLE.json`; see [configuration.md](docs/configuration.md#openshare_config_json-optional)).
 
 **Variables** (`Settings → … → Variables`):
 

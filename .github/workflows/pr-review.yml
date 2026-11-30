@@ -723,6 +723,7 @@ jobs:
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
+          cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/split-diff.sh /tmp/split-diff.sh
           cp .github/scripts/minimized-nodes.sh /tmp/minimized-nodes.sh
           cp -r .github/scripts/post /tmp/post
@@ -1050,31 +1051,49 @@ jobs:
             { echo "### Agent usage (this run)"; echo '```'; "$OC" stats 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Passive session export (encrypted artifact)
-        # OpenShare offline track: always runs, live sharing or not (live
-        # sharing is optional; the passive artifact is not). Best-effort:
-        # never fails the run - a visible warning is the failure signal.
+      - name: Passive session export (encrypted archive)
+        id: export
+        # The passive archive is always produced; live sharing stays optional.
         if: always() && vars.OPENSHARE_PASSIVE != 'false'
         continue-on-error: true
         env:
           SESSION_ARTIFACT_PUBKEY: ${{ secrets.SESSION_ARTIFACT_PUBKEY }}
+          SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}
           OPENSHARE_URL_FILE: ${{ runner.temp }}/openshare-urls.txt
           OPENSHARE_BUNDLE_URL: ${{ vars.OPENSHARE_BUNDLE_URL || '' }}
           OPENSHARE_CONFIG: ${{ secrets.OPENSHARE_CONFIG_JSON }}
+          OPENSHARE_SNAPSHOT: ${{ vars.OPENSHARE_SNAPSHOT || 'auto' }}
+          MIRROBOT_LANE: review
+          MIRROBOT_THREAD: pr-${{ inputs.prNumber }}
         run: |
           set -eu
-          python3 /tmp/export-session.py --out-dir "${RUNNER_TEMP:-/tmp}" \
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          python3 /tmp/export-session.py --out-dir "$TMP_DIR" \
             --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --url-file "${OPENSHARE_URL_FILE:-}"
+          FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
+          SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
+          echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
+          echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
 
-      - name: Upload session artifact
-        if: always() && vars.OPENSHARE_PASSIVE != 'false'
+      - name: Upload session archive
+        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: session-${{ github.run_id }}.enc
-          path: ${{ runner.temp }}/session-${{ github.run_id }}.enc
+          name: ${{ steps.export.outputs.family_artifact }}
+          path: ${{ runner.temp }}/${{ steps.export.outputs.family_artifact }}
           retention-days: 90
+          if-no-files-found: ignore
+
+      - name: Upload offline snapshot
+        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.snapshot_artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.export.outputs.snapshot_artifact }}
+          path: ${{ runner.temp }}/${{ steps.export.outputs.snapshot_artifact }}
+          retention-days: 7
           if-no-files-found: ignore
 
       - name: Share link summary

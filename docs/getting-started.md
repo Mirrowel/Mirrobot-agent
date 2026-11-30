@@ -22,14 +22,14 @@ Two optional companions, each enabling one feature:
 
 | Also copy | Enables |
 |---|---|
-| `decrypt_share_link.py` | Decrypting the agent's encrypted session artifacts locally: raw session exports + a self-contained snapshot page opened straight from disk (`file://`). It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. |
+| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally: the raw session family plus the stored snapshot page opened straight from disk (`file://`). It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. |
 | `tools/mention-worker/` | Cross-repo guest mode, the agent answering mentions in repos it's not installed in |
 
 > Forking the whole repository works too, but don't carry this repo's docs and plans into yours; you only need the paths above.
 
 ## Step 0b, optional: live session sharing (OpenShare)
 
-Every agent run seals an encrypted session artifact — that part needs no setup beyond the `SESSION_ARTIFACT_PUBKEY` secret (`python decrypt_share_link.py setup` does it). To also watch sessions **live** while they run, on your own infrastructure:
+Every agent run seals an encrypted session archive. That part needs no setup beyond the `SESSION_ARTIFACT_PUBKEY` secret (`python decrypt_share_link.py setup` does it); run resume also uses `SESSION_STATE_KEY`, which you mint once with `openssl rand -hex 64`. A stored offline snapshot is kept only when a run has no live share. To also watch sessions **live** while they run, on your own infrastructure:
 
 1. Deploy an [OpenShare](https://github.com/Mirrowel/OpenShare) worker (its repo has the deploy guide).
 2. Create your user + a scoped CI token on the worker (reaches only its own shares): with your full token, `POST /api/token {"kind":"scoped"}`.

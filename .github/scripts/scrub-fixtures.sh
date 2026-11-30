@@ -1200,10 +1200,11 @@ assert mod.auth_pair() == ("u1", "p1")
 os.environ["OPENSHARE_CONFIG"] = "not-json"
 assert mod.auth_pair() == ("", ""), "malformed config must not raise"
 
-# payload shape: raw exports + snapshot carried, osh-passive format
+# payload shape: MRB3 family archive, snapshot only as a separate artifact
 src = open(sys.argv[1], encoding="utf-8").read()
-assert '"format": "osh-passive"' in src, "payload format marker missing"
-assert "snapshot_html" in src and '"exports"' in src
+assert '"format": "mirrobot-archive"' in src, "archive format marker missing"
+assert '"sessions"' in src and "snapshot_html" not in src
+assert "mrb3.seal" in src and "SESSION_STATE_KEY" in src
 print("ok")
 PYEOF
 }
@@ -1270,15 +1271,18 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
   row yes "openshare: $wf session urlFile env"        "$(grep -q 'OPENSHARE_URL_FILE: \${{ runner.temp }}/openshare-urls.txt' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf session spool env"          "$(grep -q 'OPENSHARE_SPOOL_DIR: \${{ runner.temp }}/openshare-spool' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf copies the exporter to /tmp" "$(grep -q 'cp .github/scripts/export-session.py /tmp/export-session.py' "$WFF" && echo yes || echo no)"
-  row yes "openshare: $wf has the passive export step" "$(grep -q 'Passive session export (encrypted artifact)' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf has the passive export step" "$(grep -q 'Passive session export (encrypted archive)' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passive runs always()"      "$(grep -A6 'Passive session export' "$WFF" | grep -q 'if: always()' && echo yes || echo no)"
   row yes "openshare: $wf passive respects the toggle" "$(grep -q "OPENSHARE_PASSIVE != 'false'" "$WFF" && echo yes || echo no)"
-  row yes "openshare: $wf passive uses --url-file"    "$(grep -A20 'Passive session export' "$WFF" | grep -q -- '--url-file' && ! grep -A20 'Passive session export' "$WFF" | grep -q -- '--live-url' && echo yes || echo no)"
+  row yes "openshare: $wf passive uses --url-file"    "$(grep -A30 'Passive session export' "$WFF" | grep -q -- '--url-file' && ! grep -A30 'Passive session export' "$WFF" | grep -q -- '--live-url' && echo yes || echo no)"
   row yes "openshare: $wf passive passes bundle env"  "$(grep -q 'OPENSHARE_BUNDLE_URL: \${{ vars.OPENSHARE_BUNDLE_URL' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passive passes the cfg secret" "$(grep -q 'OPENSHARE_CONFIG: \${{ secrets.OPENSHARE_CONFIG_JSON }}' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf bundle-url input wired"     "$(grep -q 'openshare-bundle-url: \${{ vars.OPENSHARE_BUNDLE_URL' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passive never fails the run" "$(grep -A6 'Passive session export' "$WFF" | grep -q 'continue-on-error: true' && echo yes || echo no)"
-  row yes "openshare: $wf artifact upload wired"      "$(grep -q 'name: session-\${{ github.run_id }}.enc' "$WFF" && grep -q 'if-no-files-found: ignore' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf copies mrb3 next to the exporter" "$(grep -q 'cp mrb3.py /tmp/mrb3.py' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf passes the state key"       "$(grep -q 'SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf archive upload wired"       "$(grep -q 'name: ${{ steps.export.outputs.family_artifact }}' "$WFF" && grep -q 'if-no-files-found: ignore' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf offline snapshot upload wired" "$(grep -q 'name: ${{ steps.export.outputs.snapshot_artifact }}' "$WFF" && grep -q 'retention-days: 7' "$WFF" && echo yes || echo no)"
 done
 flush_rows "share: all five lanes keep the session pipe, the summary, the announcer and the passive artifact wired"
 
