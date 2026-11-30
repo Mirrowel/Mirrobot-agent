@@ -130,7 +130,7 @@ def _restore_mc(archive: dict, mc_dir: str, max_schema: str) -> str:
                 raise RuntimeError("integrity check failed")
             schema = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
             try:
-                row = conn.execute("SELECT max(id) FROM schema_migrations").fetchone()
+                row = conn.execute("SELECT max(version) FROM schema_migrations").fetchone()
                 if row and row[0] is not None:
                     schema = max(schema, int(row[0]))
             except sqlite3.Error:

@@ -433,7 +433,7 @@ def _mc_capture(mc_dir: str | None, sid: str) -> dict | None:
                     return meta
                 schema = int(c.execute("PRAGMA user_version").fetchone()[0] or 0)
                 try:
-                    row = c.execute("SELECT max(id) FROM schema_migrations").fetchone()
+                    row = c.execute("SELECT max(version) FROM schema_migrations").fetchone()
                     if row and row[0] is not None:
                         schema = max(schema, int(row[0]))
                 except sqlite3.Error:
