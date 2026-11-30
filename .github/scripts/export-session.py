@@ -41,8 +41,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root (local runs)
+_HERE = Path(__file__).resolve()
+for _base in _HERE.parents:  # shallow /tmp copies: the runner's path has fewer parents
+    if (_base / "mrb3.py").is_file():
+        sys.path.insert(0, str(_base))
+        break
+sys.path.insert(0, str(_HERE.parent))
 import mrb3  # noqa: E402 - sibling module, shipped next to this script
 
 OPENSHARE_REPO = "Mirrowel/OpenShare"
