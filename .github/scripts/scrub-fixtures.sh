@@ -1283,8 +1283,33 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
   row yes "openshare: $wf passes the state key"       "$(grep -q 'SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf archive upload wired"       "$(grep -q 'name: ${{ steps.export.outputs.family_artifact }}' "$WFF" && grep -q 'if-no-files-found: ignore' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf offline snapshot upload wired" "$(grep -q 'name: ${{ steps.export.outputs.snapshot_artifact }}' "$WFF" && grep -q 'retention-days: 7' "$WFF" && echo yes || echo no)"
+  # Stateful compliance: only this lane restores a session and owns a
+  # standing-orders file yet. The other lanes stay stateless until their
+  # manifests are split (note 128).
+  if [ "$wf" = compliance-check ]; then
+    row yes "state: $wf copies the state tool"          "$(grep -q 'cp .github/scripts/session-state.py /tmp/session-state.py' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf restores the previous session"  "$(grep -q 'Restore compliance session state' "$WFF" && grep -q 'session-state.py fetch' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf resumes with the imported root" "$(grep -q 'opencode run --session "$SESSION_ROOT_ID"' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf splits system and turn channels" "$(grep -q 'assemble-prompt.sh --system' "$WFF" && grep -q 'assemble-prompt.sh --user' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf writes the context backup"      "$(grep -q '/tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf passes the standing-orders path" "$(grep -q 'standing-orders-path: /tmp/mirrobot/standing-orders.md' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf fails closed on unresolved prompt placeholders" "$(grep -q 'unresolved placeholder in' "$WFF" && echo yes || echo no)"
+  else
+    row no "state: $wf has no resume step"              "$(grep -q 'Restore compliance session state' "$WFF" && echo yes || echo no)"
+  fi
 done
 flush_rows "share: all five lanes keep the session pipe, the summary, the announcer and the passive artifact wired"
+
+# Stateful carriage: the action appends the lane's standing-orders file to
+# opencode instructions, the profile denies writing it and the context backup,
+# and the state tool opens only the workflow envelope.
+BST="$SCRIPT_DIR/../actions/bot-setup"
+row yes "state: bot-setup declares standing-orders-path" "$(grep -q '  standing-orders-path:' "$BST/action.yml" && echo yes || echo no)"
+row yes "state: bot-setup appends the instruction path once" "$(grep -q 'STANDING_ORDERS_PATH' "$BST/action.yml" && grep -q 'index($p)' "$BST/action.yml" && echo yes || echo no)"
+row yes "state: the profile denies writes to the orders and backup paths" "$(grep -q '/tmp/mirrobot' "$BST/permissions.example.json" && echo yes || echo no)"
+row yes "state: the state tool opens only the workflow envelope" "$(grep -q 'mrb3.open_state' "$SCRIPT_DIR/session-state.py" && ! grep -q 'open_operator' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
+row yes "state: the state tool imports pure and verifies the root" "$(grep -q '"import", "--pure"' "$SCRIPT_DIR/session-state.py" && grep -q '"export", "--pure"' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
+flush_rows "state: the resume machinery and the standing-orders guardrails stay wired"
 
 # Lane-invariant centerpieces: one file, one answer, checked once.
 row yes "share: filter has no dead capture path"      "$(grep -q 'opncd\|MRB1' "$SCRIPT_DIR/share-filter.sh" && echo no || echo yes)"
@@ -1466,7 +1491,10 @@ PYEOF
   check "skills: bot-setup targets the global config dir" yes "$(grep -q 'SKILLS_DIR=\$HOME/.config/opencode/skills' "$ACTION" && echo yes || echo no)"
   check "skills: the assembler installs only on request" yes "$(grep -q 'SKILLS_INSTALL:-0' "$SCRIPT_DIR/assemble-prompt.sh" && echo yes || echo no)"
   check "skills: no routing block is generated" "0" "$(grep -c 'SKILLS FOR THIS RUN' "$SCRIPT_DIR/assemble-prompt.sh" || true)"
-  check "identity: every primary prompt prints the thread identity" "7" "$(grep -l '^thread-identity$' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | wc -l | tr -d ' ')"
+  # Compliance carries the facts part (repo, PR, head, base, run type) in the
+  # system channel; its title/author ride the per-turn context. Every primary
+  # prompt still states the thread it serves.
+  check "identity: every primary prompt prints the thread identity" "7" "$(grep -lE '^(thread-identity|compliance-facts)$' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | wc -l | tr -d ' ')"
   check "identity: every lane exports THREAD_IDENTITY" "5" "$(for w in pr-review bot-reply bot-reply-guest issue-comment compliance-check; do grep -q 'THREAD_IDENTITY=' "$SCRIPT_DIR/../workflows/$w.yml" && echo "$w"; done | wc -l | tr -d ' ')"
   # The identity is composed before the PR head is resolved (live-caught:
   # "head ."), so it must not read PR_HEAD_SHA there.

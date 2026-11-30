@@ -31,7 +31,7 @@ CACHEKEY="$(cat .github/prompts/parts/*.md .github/prompts/manifests/*.manifest 
 PROMPT_CACHE="$FIXROOT/prompts-$CACHEKEY"
 
 # ---- dummy env: every var any renderer lists must resolve non-empty -----
-export PR_AUTHOR=octocat PR_NUMBER=42 GITHUB_REPOSITORY=Own/repo PR_HEAD_SHA=abc123
+export PR_AUTHOR=octocat PR_NUMBER=42 GITHUB_REPOSITORY=Own/repo PR_HEAD_SHA=abc123 BASE_BRANCH=main
 export PULL_REQUEST_CONTEXT='<ctx>' DIFF_FILE_PATH=/tmp/d.txt
 export THREAD_CONTEXT='<tc>' NEW_COMMENT_AUTHOR=someone NEW_COMMENT_BODY='<b>'
 export GUEST_SUMMONER_LINE='<summoner>' SCRUB_REMOVALS_SUMMARY='<scrub>' TARGET_REPO=Other/x
@@ -219,6 +219,29 @@ check "merge: the endpoint set exists and only the home lane writes it" yes \
     && [ -f .github/prompts/parts/agentlib-merge.md ] \
     && grep -q 'assemble-prompt.sh agentlib-merge' .github/workflows/bot-reply.yml \
     && ! grep -q 'agentlib-merge\|instructions/merge.md' .github/workflows/bot-reply-guest.yml && echo yes || echo no)"
+
+# ---- 6. channel split: the stateful prompt loses no part -----------------
+# The stateless default output and the system+user split carry the same parts
+# (order differs; separators are structural). Untrusted data placeholders live
+# only in the user channel; the system channel carries the rule parts, the
+# facts and the context-backup pointer.
+for mode in compliance-first compliance-followup; do
+  full=$(bash .github/scripts/assemble-prompt.sh "$mode")
+  sys=$(bash .github/scripts/assemble-prompt.sh --system "$mode")
+  usr=$(bash .github/scripts/assemble-prompt.sh --user "$mode")
+  printf '%s\n' "$full" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.full"
+  printf '%s\n%s\n' "$sys" "$usr" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.split"
+  check "split: $mode system+user keeps every line" yes "$(cmp -s "$TMP/$mode.full" "$TMP/$mode.split" && echo yes || echo no)"
+  bad=$(printf '%s' "$sys" | grep -oE '\$\{(PR_BODY|PR_TITLE|PR_AUTHOR|CHANGED_FILES|PREVIOUS_COMPLIANCE_REPORT|TRIGGER_MESSAGE|THREAD_CONTEXT|PREVIOUS_BOT_REVIEWS|AGENT_REVIEW_HISTORY|PR_LABELS)\}' | sort -u | tr '\n' ' ')
+  check "split: $mode system carries no untrusted data" "" "$bad"
+  check "split: $mode user carries the context data" yes "$(printf '%s' "$usr" | grep -qF '${PR_BODY}' && printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && echo yes || echo no)"
+  check "split: $mode system carries the facts and the backup pointer" yes "$(printf '%s' "$sys" | grep -q 'THREAD FACTS' && printf '%s' "$sys" | grep -q 'CONTEXT BACKUP' && echo yes || echo no)"
+done
+full=$(bash .github/scripts/assemble-prompt.sh pr-review-first)
+sys=$(bash .github/scripts/assemble-prompt.sh --system pr-review-first)
+usr=$(bash .github/scripts/assemble-prompt.sh --user pr-review-first)
+check "split: a manifest with no user parts is all system" yes "$([ "$full" = "$sys" ] && echo yes || echo no)"
+check "split: that manifest has an empty user channel" "" "$usr"
 
 # prune superseded prompt-cache generations (keep only the current key)
 ls -dt "$FIXROOT"/prompts-* 2>/dev/null | awk 'NR>1' | xargs -r rm -rf

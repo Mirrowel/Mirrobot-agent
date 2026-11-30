@@ -180,7 +180,7 @@
 **Compliance Check / Compliance Gate:**
 - Location: `.github/workflows/compliance-check.yml`, `.github/workflows/compliance-gate.yml`
 - Triggers: dispatch (routed `/mirrobot-check`) / `pull_request_target` PR events (the workflow file always executes from the base branch; fork PRs run immediately — no maintainer-approval hostage window, no fork skip)
-- Responsibilities: End-of-life merge audit + status posting; the gate is the redundant second poster of the pending status, status insurance against API outages
+- Responsibilities: End-of-life merge audit + status posting; the gate is the redundant second poster of the pending status, status insurance against API outages. Stateful per PR: the newest `state-compliance-pr-<n>-*` family archive is imported with the workflow envelope (`SESSION_STATE_KEY`) and the root session continues with a delta; a missing or unusable archive starts fresh. The system channel (security brief + rule parts, `assemble-prompt.sh --system`) is written to `/tmp/mirrobot/standing-orders.md` and added to opencode `instructions` before boot, so rules survive compaction; the user channel (`--user`) carries the turn's data and is mirrored to `/tmp/mirrobot-context/turn.md`, a read-only backup the agent consults only if its context appears lost
 
 **Mention Poller:**
 - Location: `.github/workflows/mention-poller.yml`
@@ -195,7 +195,7 @@
 **Scrub Fixture Suite:**
 - Location: `.github/workflows/scrub-fixtures.yml`
 - Triggers: any `.github/` change
-- Responsibilities: The batteries, ~410 row-folded assertions (`scrub-fixtures.sh`: behavior families report by family and print every failing row), ~60 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast. Full battery runs at batch end and in CI, not per edit
+- Responsibilities: The batteries, ~410 row-folded assertions (`scrub-fixtures.sh`: behavior families report by family and print every failing row), ~70 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast. Full battery runs at batch end and in CI, not per edit
 
 **Excerpts Refresh:**
 - Location: `.github/workflows/excerpts-refresh.yml`

@@ -32,13 +32,19 @@ The GitHub statuses API has no "neutral" state, so the mapping is deliberate:
 
 The pending marker is posted by the stub and the gate (never by this workflow; it owns the *final* state only).
 
+## Stateful sessions
+
+Compliance keeps one conversation per PR. Each run's family archive (`state-compliance-pr-<n>-<runid>-<attempt>.enc`) is both the operator record and the resume state: the next run downloads the newest unexpired archive, opens the workflow envelope with `SESSION_STATE_KEY`, imports the root session and its subagents into the fresh database, and continues the root with a delta. A missing, expired, corrupt or mismatched archive starts a fresh session, the stateless behavior, so resume can never fail a run.
+
+The prompt is split. The **system channel** (security brief plus the rule parts, assembled with `--system`) becomes `/tmp/mirrobot/standing-orders.md`, added to opencode `instructions` before boot; it is rebuilt on every request, so the rules survive native compaction even when the conversation itself is summarized. The **user channel** (`--user`) carries this turn's data: the trigger message, thread context, PR body, changed files, labels and previous report. The same text is written to `/tmp/mirrobot-context/turn.md` as a context backup the agent reads only if it thinks it lost something. The thread facts (repo, PR, head, base, run type) stay in the system channel; the PR title and author ride the turn data.
+
 ## First vs follow-up
 
 Like the reviewer, compliance detects its own previous report (a footer marker with the last-audited SHA). Follow-up audits are incremental: they re-verify every previously-raised warning against the new diff rather than re-auditing from scratch, and they keep a warning open until it's actually resolved rather than merely mentioned.
 
 ## Knobs
 
-`FILE_GROUPS_JSON` (the watch-list), `AGENT_MODELS_JSON["compliance-check"]`, the shared env-block knobs (identity, noise filters). The verdict icons (🔴→BLOCKED, 🟠→WARNINGS, else COMPLIANT) are prompt-level; see the `mission-compliance` parts.
+`FILE_GROUPS_JSON` (the watch-list), `AGENT_MODELS_JSON["compliance-check"]`, the shared env-block knobs (identity, noise filters), and `SESSION_STATE_KEY` (the workflow envelope for resume; absent means every run starts fresh). The verdict icons (🔴→BLOCKED, 🟠→WARNINGS, else COMPLIANT) are prompt-level; see the `mission-compliance` parts.
 
 ## When it goes red
 

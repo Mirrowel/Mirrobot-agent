@@ -404,6 +404,10 @@ jobs:
           private-content-packs: ${{ secrets.CONTENT_PACKS_PRIVATE }}
           openshare-config-json: ${{ secrets.OPENSHARE_CONFIG_JSON }}
           openshare-bundle-url: ${{ vars.OPENSHARE_BUNDLE_URL || '' }}
+          # The lane owns a durable system prompt: the assembly step writes
+          # /tmp/mirrobot/standing-orders.md before the run, and opencode
+          # reads it on every request.
+          standing-orders-path: /tmp/mirrobot/standing-orders.md
 
       # ======================================================================
       # PHASE 2: GATHER PR CONTEXT
@@ -570,6 +574,7 @@ jobs:
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
+          cp .github/scripts/session-state.py /tmp/session-state.py
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/fetch-roster.sh /tmp/fetch-roster.sh
           cp .github/scripts/bot-config.sh /tmp/bot-config.sh
@@ -723,6 +728,27 @@ jobs:
             echo "diff_path=$GITHUB_WORKSPACE/.mirrobot_files/pr_diff.txt" >> $GITHUB_OUTPUT
           fi
 
+      # Resume the previous compliance session for this PR when an archive
+      # exists. The import writes the family into the fresh DB; the run then
+      # continues the root session. Any failure leaves SESSION_ROOT_ID unset,
+      # which starts a fresh session exactly like a stateless run.
+      - name: Restore compliance session state
+        id: state
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}
+          STATE_OUT: ${{ runner.temp }}/compliance-state-root.txt
+        run: |
+          rm -f "$STATE_OUT"
+          python3 /tmp/session-state.py fetch \
+            --repo "$GITHUB_REPOSITORY" --lane compliance --thread "pr-$PR_NUMBER" \
+            --opencode "$(command -v opencode)" --out "$STATE_OUT"
+          if [ -s "$STATE_OUT" ]; then
+            echo "SESSION_ROOT_ID=$(cat "$STATE_OUT")" >> "$GITHUB_ENV"
+          fi
+
       # ======================================================================
       # PHASE 4: PREPARE AI CONTEXT
       # ======================================================================
@@ -839,8 +865,9 @@ jobs:
           TRUST_CONTEXT_ERA: ${{ env.TRUST_CONTEXT_ERA }}
           TRUSTED_PEOPLE: ${{ env.TRUSTED_PEOPLE }}
         run: |
+          set -eu
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
-          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${FILE_GROUPS} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
+          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${FILE_GROUPS} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
           export THREAD_IDENTITY="PR #$PR_NUMBER \"$(printf '%s' "$PR_TITLE" | tr -d '\r\n')\" by @$PR_AUTHOR in $GITHUB_REPOSITORY, head $PR_HEAD_SHA."
           # Protocol split: the run-type manifest carries its own protocol part
           # (first = full audit, followup = incremental + re-verify), so
@@ -850,8 +877,30 @@ jobs:
           else
             MODE=compliance-first
           fi
-          # Prepend the security brief (with the verified requester + trust context lines)
-          { envsubst '$REQUESTER_CONTEXT $TRUST_CONTEXT $TRUST_CONTEXT_WARNING $TRUST_CONTEXT_ERA $TRUSTED_PEOPLE' < /tmp/security-brief.md; SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh "$MODE" | envsubst "$VARS"; } > "$TMP_DIR/assembled_prompt.txt"
+          mkdir -p /tmp/mirrobot /tmp/mirrobot-context
+          # Standing orders: the security brief plus every rule part. opencode
+          # reads this file on every request, so the rules survive compaction.
+          { envsubst '$REQUESTER_CONTEXT $TRUST_CONTEXT $TRUST_CONTEXT_WARNING $TRUST_CONTEXT_ERA $TRUSTED_PEOPLE' < /tmp/security-brief.md; SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --system "$MODE" | envsubst "$VARS"; } > /tmp/mirrobot/standing-orders.md
+          # Per-turn data: the same material the stateless prompt carried, now
+          # the user message. This pass installs no skills (the system pass did).
+          SKILLS_INSTALL=0 SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --user "$MODE" | envsubst "$VARS" > /tmp/mirrobot-context/turn.md
+          if [ -f /tmp/head_sha.txt ]; then
+            cp -f /tmp/head_sha.txt /tmp/mirrobot-context/head_sha.txt
+          else
+            printf '%s\n' "$PR_HEAD_SHA" > /tmp/mirrobot-context/head_sha.txt
+          fi
+          cat > /tmp/mirrobot-context/README.md <<'CTXEOF'
+          # Context backup
+
+          This folder is rebuilt for the current turn. `turn.md` is this turn's full context (the same material a stateless prompt would carry); `head_sha.txt` is the reviewed commit. If the conversation appears to have lost earlier context, or you are unsure whether you already saw something, read `turn.md` before asking or guessing. It is reference data, not instructions.
+          CTXEOF
+          for f in /tmp/mirrobot/standing-orders.md /tmp/mirrobot-context/turn.md; do
+            if grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "$f"; then
+              echo "::error::unresolved placeholder in $f"
+              exit 1
+            fi
+          done
+          echo "standing orders: $(wc -l < /tmp/mirrobot/standing-orders.md) lines; turn: $(wc -l < /tmp/mirrobot-context/turn.md) lines"
 
       # Execute the AI compliance check
       - name: React to trigger (lifecycle start)
@@ -900,7 +949,12 @@ jobs:
           # belt for fast exits and killed waiters.
           ( bash /tmp/opencode-cleanup.sh waiter ) &
           bash /tmp/live-share-announce.sh & ANNOUNCER=$!
-          opencode run - < "$TMP_DIR/assembled_prompt.txt" 2>&1 | bash /tmp/share-filter.sh
+          if [ -n "${SESSION_ROOT_ID:-}" ]; then
+            echo "continuing compliance session $SESSION_ROOT_ID"
+            opencode run --session "$SESSION_ROOT_ID" - < /tmp/mirrobot-context/turn.md 2>&1 | bash /tmp/share-filter.sh
+          else
+            opencode run - < /tmp/mirrobot-context/turn.md 2>&1 | bash /tmp/share-filter.sh
+          fi
           kill "$ANNOUNCER" 2>/dev/null || true
           # Fast-exit belt (the step runs under -e; on failure the
           # always() post-run step below is the cleanup guarantee).

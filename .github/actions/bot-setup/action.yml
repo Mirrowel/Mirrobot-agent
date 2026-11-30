@@ -51,6 +51,10 @@ inputs:
     description: 'Optional: override the URL the OpenShare bundle is fetched from (repo variable OPENSHARE_BUNDLE_URL, e.g. raw .../OpenShare/dev/share-plugin/ci/openshare.js while dev is ahead of master). Empty = released master line.'
     required: false
     default: ''
+  standing-orders-path:
+    description: 'Optional: absolute path of a standing-orders file appended to opencode instructions. The lane writes it after setup and before the run; opencode reads it on every request. Empty = no standing orders.'
+    required: false
+    default: ''
 
 outputs:
   token:
@@ -236,6 +240,7 @@ runs:
         DEFAULT_API_KEY: ${{ inputs.opencode-api-key }}
         AGENT_KEY: ${{ inputs.agent-key }}
         AGENT_MODELS_JSON: ${{ inputs.agent-models-json }}
+        STANDING_ORDERS_PATH: ${{ inputs.standing-orders-path }}
       run: |
         set -e # Exit immediately if a command fails
 
@@ -359,6 +364,18 @@ runs:
           if [ "${mismatch:-0}" -gt 0 ]; then
             echo "::warning::OPENCODE_CONFIG_JSON permission block is missing or has loosened ${mismatch} security rule(s) from the recommended profile. Details are deliberately not logged (public run logs) - compare the secret against .github/actions/bot-setup/permissions.example.json and refresh it."
           fi
+        fi
+
+        # Standing orders: a lane that owns a durable system prompt names its
+        # file here. It is written after setup, before the run; opencode reads
+        # the instructions file on every request, so later turns keep the rules
+        # even if the conversation compacts. The path is appended once.
+        if [ -n "${STANDING_ORDERS_PATH:-}" ]; then
+          CONFIG=$(jq --arg p "$STANDING_ORDERS_PATH" '
+            .instructions = (
+              ((.instructions // []) | if type == "array" then . else [.] end)
+              | if index($p) then . else . + [$p] end
+            )' <<< "$CONFIG")
         fi
 
         # --- FINALIZATION ---

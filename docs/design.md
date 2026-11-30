@@ -127,6 +127,8 @@ A mode's prompt is an *assembly*, built at run time. `.github/prompts/parts/` ho
 
 Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one body plus a framing for each delivery the skill uses, injected inline where the need is constant and installed as an opencode skill where it is not. The workflow decides per run which skills exist (thread type, lane), a required skill that never loads is reported by the session exporter, and a skill that cannot be rendered fails the run before the session starts.
 
+The stateful lanes split that prompt by channel. `--system` renders the rule side (mission, severity, protocols, the security brief's role and the thread facts) into a standing-orders file that the lane adds to opencode's `instructions`, so those rules are present on every request and survive compaction; `--user` renders the per-turn data (trigger message, thread context, PR body, changed files, previous report) into the user message. The same per-turn text is written to `/tmp/mirrobot-context/turn.md`, a read-only backup the agent consults only if its context appears lost. The stateless render remains the union of both channels, and the fixtures pin that the split drops no line.
+
 Full authoring guide: [customization.md](customization.md#prompts).
 
 ## Where skills and tools come from
