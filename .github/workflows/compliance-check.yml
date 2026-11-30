@@ -916,6 +916,7 @@ jobs:
             MODE=compliance-delta
             export EVENTS_SINCE_LAST_RUN="$(cat /tmp/delta.md)"
           fi
+          echo "prompt mode: $MODE (delta file: $( [ -s /tmp/delta.md ] && echo yes || echo no); session: ${SESSION_ROOT_ID:-none})"
           mkdir -p /tmp/mirrobot /tmp/mirrobot-context
           SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --system "$MODE" > /tmp/so.tpl
           SKILLS_INSTALL=0 SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --user "$MODE" > /tmp/turn.tpl
