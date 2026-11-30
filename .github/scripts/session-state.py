@@ -224,14 +224,24 @@ def _import(archive: dict, opencode: str, workdir: Path) -> str:
             raise RuntimeError(f"opencode import failed for {sid}: "
                                f"{err[-1][:200] if err else proc.returncode}")
     # Verify the root landed with its messages (a cheap export, no model call).
-    proc = subprocess.run(
-        [opencode, "export", "--pure", root],
-        capture_output=True, text=True, timeout=180,
-    )
-    if proc.returncode != 0:
+    # The export goes to a FILE, never a pipe: opencode exits before a large
+    # stdout pipe drains on the runner (cut at ~128 KiB, live-caught), which
+    # reads as an unterminated JSON string and would reject a good archive.
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "verify.json"
+        with out.open("wb") as fh:
+            proc = subprocess.run(
+                [opencode, "export", "--pure", root],
+                stdout=fh, stderr=subprocess.PIPE, timeout=180,
+            )
+        if proc.returncode != 0:
+            raise RuntimeError("imported session did not export back")
+        raw = out.read_text(encoding="utf-8", errors="replace")
+    i = raw.find("{")
+    if i < 0:
         raise RuntimeError("imported session did not export back")
     try:
-        check = json.loads(proc.stdout)
+        check = json.loads(raw[i:])
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"exported session unreadable: {exc}") from exc
     if not (check.get("messages") or []):

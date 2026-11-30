@@ -1353,6 +1353,7 @@ row yes "openshare: exporter offline tool fetch (ref)"   "$(grep -q 'TOOLS_OFFLI
 row yes "openshare: exporter dist from release asset"    "$(grep -q 'viewer-dist-' "$SCRIPT_DIR/export-session.py" && grep -q 'releases?per_page' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
 row yes "openshare: exporter gate warning wired"         "$(grep -q '::warning::' "$SCRIPT_DIR/export-session.py" && grep -q 'NOT login-gated' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
 row yes "openshare: exporter snapshot degrade note"      "$(grep -q 'raw exports intact' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
+row yes "openshare: state tool streams its verify export to a file" "$(grep -q 'stdout=fh' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
 # The workflows copy these tools into /tmp. A repo-layout import hides the
 # break there (one fix landed, the sibling stayed broken), so probe a shallow
 # layout where `mrb3.py` sits in an ancestor: the tools must FIND it, not
