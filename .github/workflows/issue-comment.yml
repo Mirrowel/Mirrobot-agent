@@ -364,6 +364,15 @@ jobs:
             kill "$ANNOUNCER" 2>/dev/null || true
             bash /tmp/opencode-cleanup.sh now
 
+      # Large thread data is consumed into the prompt stream above; leaving it
+      # in the environment prints it in every later step's env block.
+      - name: Clear large prompt context from the environment
+        if: always()
+        run: |
+          for v in ISSUE_CONTEXT PR_BODY PR_TITLE NEW_COMMENT_BODY; do
+            printf '%s=\n' "$v" >> "$GITHUB_ENV"
+          done
+
       - name: Post-run cleanup and usage stats
         # Guaranteed removal of the config/plugin files on every path plus
         # the per-run token/cost summary. Bare `opencode stats` only -

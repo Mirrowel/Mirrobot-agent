@@ -995,6 +995,16 @@ jobs:
           # Immediately clear large env after use
           echo "PULL_REQUEST_CONTEXT=" >> "$GITHUB_ENV"
 
+      # Large thread data is consumed into the prompt file above; leaving it
+      # in the environment prints it in every later step's env block.
+      - name: Clear large prompt context from the environment
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for v in THREAD_CONTEXT PREVIOUS_BOT_REVIEWS AGENT_REVIEW_HISTORY \
+                   PULL_REQUEST_CONTEXT REBASE_CONTEXT PR_BODY PR_TITLE; do
+            printf '%s=\n' "$v" >> "$GITHUB_ENV"
+          done
+
       - name: Review PR with OpenCode
         if: github.event_name == 'workflow_dispatch'
         env:

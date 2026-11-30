@@ -902,6 +902,17 @@ jobs:
           CTXEOF
           echo "standing orders: $(wc -l < /tmp/mirrobot/standing-orders.md) lines; turn: $(wc -l < /tmp/mirrobot-context/turn.md) lines"
 
+      # Large thread data is consumed into the prompt files above; leaving it
+      # in the environment prints it in every later step's env block.
+      - name: Clear large prompt context from the environment
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          for v in THREAD_CONTEXT PREVIOUS_BOT_REVIEWS AGENT_REVIEW_HISTORY \
+                   PREVIOUS_COMPLIANCE_REPORT COMPLIANCE_HISTORY \
+                   EXCEPTION_REQUEST PR_BODY PR_TITLE; do
+            printf '%s=\n' "$v" >> "$GITHUB_ENV"
+          done
+
       # Execute the AI compliance check
       - name: React to trigger (lifecycle start)
         # Eyes on the routed comment when one exists; eyes on the PR itself

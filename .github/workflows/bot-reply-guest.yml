@@ -956,6 +956,18 @@ jobs:
             SKILLS_ENVSUBST="$GVARS" SKILL_INSTALL_SKIP="$SKILL_SKIP" bash /tmp/assemble-prompt.sh bot-reply-guest | envsubst "$GVARS"; } | opencode run - 2>&1 | bash /tmp/share-filter.sh
           kill "$ANNOUNCER" 2>/dev/null || true
 
+      # Large thread data is consumed into the prompt stream above; leaving it
+      # in the environment prints it in every later step's env block.
+      - name: Clear large prompt context from the environment
+        if: always()
+        run: |
+          for v in THREAD_CONTEXT PREVIOUS_BOT_REVIEWS AGENT_REVIEW_HISTORY \
+                   PULL_REQUEST_CONTEXT ISSUE_CONTEXT PR_BODY PR_TITLE \
+                   NEW_COMMENT_BODY REVIEW_KIT_SUMMARY REBASE_CONTEXT \
+                   GUEST_SUMMONER_LINE; do
+            printf '%s=\n' "$v" >> "$GITHUB_ENV"
+          done
+
       - name: Post-run cleanup and usage stats
         if: always()
         run: |
