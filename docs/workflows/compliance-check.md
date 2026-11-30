@@ -35,7 +35,11 @@ The pending marker is posted by the stub and the gate (never by this workflow; i
 
 ## Stateful sessions
 
-Compliance keeps one conversation per PR. Each run's family archive (`state-compliance-pr-<n>-<runid>-<attempt>.enc`) is both the operator record and the resume state: the next run downloads the newest unexpired archive, opens the workflow envelope with `SESSION_STATE_KEY`, imports the root session and its subagents into the fresh database, and continues the root with a delta. A missing, expired, corrupt or mismatched archive starts a fresh session, the stateless behavior, so resume can never fail a run.
+Compliance keeps one conversation per PR. Each run's family archive (`state-compliance-pr-<n>-<runid>-<attempt>.enc`) is both the operator record and the resume state: the next run downloads the newest unexpired archive, opens the workflow envelope with `SESSION_STATE_KEY`, imports the root session and its subagents into the fresh database, and continues the root with a delta. A missing, expired, corrupt or mismatched archive starts a fresh session, the stateless behavior, so resume can never fail a run; when an archive existed but could not be used, the run says so in its summary and annotations instead of failing silently.
+
+The archive is kept 30 days, and a new upload deletes the superseded archives of the same thread (the newest one contains every earlier turn); set the `SESSION_STATE_KEEP_HISTORY` variable to `true` to keep them until expiry.
+
+The delta is computed against a cursor carried in the previous archive: new, edited and deleted comments, review and inline-comment changes, review state changes, PR title/body/labels/state/base changes, new commits (or an explicit force-push notice when the history was rewritten), and whitelisted timeline events. Unchanged material stays in the session. The full stateless context is still written to `/tmp/mirrobot-context/turn.md`, so compaction cannot lose it.
 
 Magic Context is automatic: list `@cortexkit/opencode-magic-context@<version>` in the opencode config plugin array and Bot Setup stages the config secret and the runner store path; remove the plugin to return to native. With it armed, the context store travels in the same sealed archive, a fresh store starts the first turn, and an unusable carried store strips the Magic Context marker rows and continues with native compaction. The store is never imported into the operator page; the family export remains the readable record.
 

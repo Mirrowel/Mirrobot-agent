@@ -47,6 +47,7 @@ export REVIEW_KIT_SUMMARY='PR #42: Review type: FOLLOW-UP | Instructions: /tmp/i
 export BOT_IDENTITY_LIST='mirrobot-agent,mirrobot-agent[bot]' BOT_IDENTITY_PRIMARY='mirrobot-agent'
 export LABEL_PALETTE='<lp>'
 export THREAD_IDENTITY='PR #42 "a title" by @octocat in Own/repo, head abc123.'
+export EVENTS_SINCE_LAST_RUN='<delta>'
 # Assemblies install the skills a manifest declares: keep them out of the
 # operator's real ~/.config and note required ones under the scratch dir.
 export SKILLS_DIR="$TMP/skills-install" SKILLS_REQUIRED_FILE="$TMP/skills-required.txt"
@@ -75,7 +76,7 @@ mode_list() { case "$1" in
   bot-reply)                                                   printf '%s' "$R_BOT" ;;
   bot-reply-guest)                                             printf '%s' "$R_GUEST" ;;
   issue-comment)                                               printf '%s' "$R_IC" ;;
-  compliance-first|compliance-followup)                        printf '%s' "$R_CC" ;;
+  compliance-first|compliance-followup|compliance-delta)       printf '%s' "$R_CC" ;;
   *)                                                           printf 'UNMAPPED' ;;
 esac; }
 
@@ -226,16 +227,21 @@ check "merge: the endpoint set exists and only the home lane writes it" yes \
 # (order differs; separators are structural). Untrusted data placeholders live
 # only in the user channel; the system channel carries the rule parts, the
 # facts and the context-backup pointer.
-for mode in compliance-first compliance-followup; do
+for mode in compliance-first compliance-followup compliance-delta; do
   full=$(bash .github/scripts/assemble-prompt.sh "$mode")
   sys=$(bash .github/scripts/assemble-prompt.sh --system "$mode")
   usr=$(bash .github/scripts/assemble-prompt.sh --user "$mode")
   printf '%s\n' "$full" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.full"
   printf '%s\n%s\n' "$sys" "$usr" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.split"
   check "split: $mode system+user keeps every line" yes "$(cmp -s "$TMP/$mode.full" "$TMP/$mode.split" && echo yes || echo no)"
-  bad=$(printf '%s' "$sys" | grep -oE '\$\{(PR_BODY|PR_TITLE|PR_AUTHOR|CHANGED_FILES|PREVIOUS_COMPLIANCE_REPORT|COMPLIANCE_HISTORY|EXCEPTION_REQUEST|TRIGGER_MESSAGE|THREAD_CONTEXT|PREVIOUS_BOT_REVIEWS|AGENT_REVIEW_HISTORY|PR_LABELS)\}' | sort -u | tr '\n' ' ')
+  bad=$(printf '%s' "$sys" | grep -oE '\$\{(PR_BODY|PR_TITLE|PR_AUTHOR|CHANGED_FILES|PREVIOUS_COMPLIANCE_REPORT|COMPLIANCE_HISTORY|EXCEPTION_REQUEST|TRIGGER_MESSAGE|THREAD_CONTEXT|PREVIOUS_BOT_REVIEWS|AGENT_REVIEW_HISTORY|PR_LABELS|EVENTS_SINCE_LAST_RUN)\}' | sort -u | tr '\n' ' ')
   check "split: $mode system carries no untrusted data" "" "$bad"
-  check "split: $mode user carries the context data" yes "$(printf '%s' "$usr" | grep -qF '${PR_BODY}' && printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && printf '%s' "$usr" | grep -qF '${COMPLIANCE_HISTORY}' && printf '%s' "$usr" | grep -qF '${EXCEPTION_REQUEST}' && echo yes || echo no)"
+  if [ "$mode" = "compliance-delta" ]; then
+    check "split: $mode user carries the delta and the audit inputs" yes \
+      "$(printf '%s' "$usr" | grep -qF '$EVENTS_SINCE_LAST_RUN' && printf '%s' "$usr" | grep -qF '${PREVIOUS_COMPLIANCE_REPORT}' && printf '%s' "$usr" | grep -qF '${EXCEPTION_REQUEST}' && ! printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && echo yes || echo no)"
+  else
+    check "split: $mode user carries the context data" yes "$(printf '%s' "$usr" | grep -qF '${PR_BODY}' && printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && printf '%s' "$usr" | grep -qF '${COMPLIANCE_HISTORY}' && printf '%s' "$usr" | grep -qF '${EXCEPTION_REQUEST}' && echo yes || echo no)"
+  fi
   check "split: $mode system carries the facts and the backup pointer" yes "$(printf '%s' "$sys" | grep -q 'THREAD FACTS' && printf '%s' "$sys" | grep -q 'CONTEXT BACKUP' && echo yes || echo no)"
 done
 full=$(bash .github/scripts/assemble-prompt.sh pr-review-first)

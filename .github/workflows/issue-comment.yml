@@ -169,6 +169,8 @@ jobs:
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
+          cp .github/scripts/build-delta.sh /tmp/build-delta.sh
+          cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/fetch-roster.sh /tmp/fetch-roster.sh
           cp .github/scripts/bot-config.sh /tmp/bot-config.sh
@@ -417,6 +419,8 @@ jobs:
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
+          echo "state_lane=${MIRROBOT_LANE}" >> "$GITHUB_OUTPUT"
+          echo "state_thread=${MIRROBOT_THREAD}" >> "$GITHUB_OUTPUT"
 
       - name: Upload session archive
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
@@ -425,8 +429,20 @@ jobs:
         with:
           name: ${{ steps.export.outputs.family_artifact }}
           path: ${{ runner.temp }}/${{ steps.export.outputs.family_artifact }}
-          retention-days: 90
+          retention-days: 30
           if-no-files-found: ignore
+
+      - name: Prune superseded state archives
+        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SESSION_STATE_KEEP_HISTORY: ${{ vars.SESSION_STATE_KEEP_HISTORY }}
+        run: |
+          bash /tmp/prune-state-artifacts.sh --repo "$GITHUB_REPOSITORY" \
+            --lane "${{ steps.export.outputs.state_lane }}" \
+            --thread "${{ steps.export.outputs.state_thread }}" \
+            --keep "${{ steps.export.outputs.family_artifact }}"
 
       - name: Upload offline snapshot
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.snapshot_artifact != ''

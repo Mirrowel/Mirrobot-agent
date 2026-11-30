@@ -82,7 +82,12 @@ def _api_get(url: str, token: str, accept: str = "application/vnd.github+json") 
 
 
 def _artifacts(repo: str, prefix: str, token: str) -> list[dict]:
-    """Recent, unexpired artifacts whose name starts with the state prefix."""
+    """Matching artifacts, newest first, including expired ones.
+
+    Expired entries are returned so the caller can tell "this thread never
+    had state" apart from "its state aged out", which decides whether the
+    run warns about a full turn.
+    """
     out: list[dict] = []
     for page in range(1, 11):
         url = f"{API}/repos/{repo}/actions/artifacts?per_page=100&page={page}"
@@ -90,7 +95,7 @@ def _artifacts(repo: str, prefix: str, token: str) -> list[dict]:
         batch = data.get("artifacts") or []
         for art in batch:
             name = str(art.get("name") or "")
-            if name.startswith(prefix) and not art.get("expired"):
+            if name.startswith(prefix):
                 out.append(art)
         if len(batch) < 100:
             break
@@ -249,16 +254,51 @@ def _import(archive: dict, opencode: str, workdir: Path) -> str:
     return root
 
 
+def _write_status(path: str, found: bool, restored: bool, cursor: bool,
+                  reason: str = "", expired: bool = False, unknown: bool = False) -> None:
+    """Record what the fetch found, so the lane can warn only when state was lost."""
+    if not path:
+        return
+    Path(path).write_text(json.dumps({
+        "found": found,
+        "expired": expired,
+        "restored": restored,
+        "cursor": cursor,
+        "unknown": unknown,
+        "reason": reason,
+    }) + "\n", encoding="utf-8")
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
+    status_out = args.status_out
+    cursor_out = Path(args.cursor_out) if args.cursor_out else None
     state_key = (args.state_key or os.environ.get("SESSION_STATE_KEY", "")).strip()
     out = Path(args.out) if args.out else None
-    if not state_key:
-        print("state: none (SESSION_STATE_KEY not set)")
-        return 0
     token = (args.token or os.environ.get("GITHUB_TOKEN")
              or os.environ.get("GH_TOKEN") or "").strip()
+
+    # Existence is checked even without the key: an operator who forgot the
+    # secret should hear that state was there and could not be opened.
+    artifacts: list[dict] = []
+    unknown = False
+    if not args.from_file:
+        if token and args.repo and args.lane and args.thread:
+            prefix = f"state-{_slug(args.lane)}-{_slug(args.thread)}-"
+            try:
+                artifacts = _artifacts(args.repo, prefix, token)
+            except Exception as exc:  # noqa: BLE001 - never fail the run
+                unknown = True
+                print(f"state: unknown (artifact list failed: {exc})")
+    if not state_key:
+        found = bool(args.from_file) or bool(artifacts)
+        _write_status(status_out, found, False, False,
+                      "SESSION_STATE_KEY is not set", unknown=unknown)
+        print("state: none (SESSION_STATE_KEY not set)")
+        return 0
     opencode = args.opencode or shutil.which("opencode") or ""
     if not opencode:
+        _write_status(status_out, bool(args.from_file) or bool(artifacts), False, False,
+                      "opencode not found", unknown=unknown)
         print("state: none (opencode not found)")
         return 0
 
@@ -267,37 +307,38 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         candidates.append((Path(args.from_file).name, Path(args.from_file).read_bytes()))
     else:
         if not token:
+            _write_status(status_out, False, False, False, "no artifact token", unknown=True)
             print("state: none (no artifact token)")
             return 0
-        prefix = f"state-{_slug(args.lane)}-{_slug(args.thread)}-"
-        try:
-            arts = _artifacts(args.repo, prefix, token)
-        except Exception as exc:  # noqa: BLE001 - never fail the run
-            print(f"state: none (artifact list failed: {exc})")
-            return 0
-        for art in arts[:3]:
+        for art in [a for a in artifacts if not a.get("expired")][:3]:
             try:
                 candidates.append((str(art.get("name")), _download(args.repo, art, token)))
             except Exception as exc:  # noqa: BLE001
                 print(f"state: skip {art.get('name')} (download failed: {exc})")
+    expired_only = bool(artifacts) and not candidates and not args.from_file
 
     workdir = Path(tempfile.mkdtemp(prefix="mirrobot-state-"))
     try:
         os.chmod(workdir, 0o700)
+        failure = ""
         for name, blob in candidates:
             try:
                 archive = json.loads(mrb3.open_state(blob, state_key).decode("utf-8"))
             except Exception as exc:  # noqa: BLE001
+                failure = failure or f"{name}: decrypt failed ({exc})"
                 print(f"state: skip {name} (decrypt failed: {exc})")
                 continue
             if archive.get("format") != "mirrobot-archive":
+                failure = failure or f"{name}: not a session archive"
                 print(f"state: skip {name} (not a session archive)")
                 continue
             meta = archive.get("meta") or {}
             if meta.get("lane") and _slug(str(meta.get("lane"))) != _slug(args.lane):
+                failure = failure or f"{name}: lane mismatch"
                 print(f"state: skip {name} (lane mismatch)")
                 continue
             if meta.get("thread") and _slug(str(meta.get("thread"))) != _slug(args.thread):
+                failure = failure or f"{name}: thread mismatch"
                 print(f"state: skip {name} (thread mismatch)")
                 continue
             mc_note = _restore_mc(archive, args.mc_dir)
@@ -308,14 +349,28 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             try:
                 root = _import(archive, opencode, workdir)
             except Exception as exc:  # noqa: BLE001
+                failure = failure or f"{name}: {exc}"
                 print(f"state: skip {name} ({exc})")
                 continue
+            cursor = archive.get("state")
+            has_cursor = isinstance(cursor, dict) and isinstance(cursor.get("v"), int)
+            if has_cursor and cursor_out:
+                cursor_out.write_text(json.dumps(cursor) + "\n", encoding="utf-8")
             if out:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text(root + "\n", encoding="utf-8")
+            _write_status(status_out, True, True, has_cursor, "")
             print(f"state: restored {root} from {name}")
+            print(f"cursor: {'present' if has_cursor else 'absent'}")
             return 0
-        print("state: none (no usable archive)")
+        if expired_only:
+            _write_status(status_out, False, False, False,
+                          "state archives for this thread have expired", expired=True)
+            print("state: none (state archives for this thread have expired)")
+        else:
+            _write_status(status_out, bool(candidates) or bool(artifacts), False, False,
+                          failure or "no usable archive", unknown=unknown)
+            print("state: none (no usable archive)")
         return 0
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -335,6 +390,10 @@ def main(argv: list[str]) -> int:
                        help="Magic Context storage dir to restore into")
     fetch.add_argument("--token", default="")
     fetch.add_argument("--from-file", default="", help="local archive instead of the API (tests)")
+    fetch.add_argument("--cursor-out", default="",
+                       help="write the archive's delta cursor JSON here when it carries one")
+    fetch.add_argument("--status-out", default="",
+                       help="write the fetch outcome (found/restored/cursor/reason) here")
     args = ap.parse_args(argv[1:])
     if args.cmd == "fetch":
         if not args.from_file and (not args.repo or not args.lane or not args.thread):

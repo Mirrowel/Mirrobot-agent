@@ -560,6 +560,8 @@ jobs:
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
           cp .github/scripts/session-state.py /tmp/session-state.py
+          cp .github/scripts/build-delta.sh /tmp/build-delta.sh
+          cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/fetch-roster.sh /tmp/fetch-roster.sh
           cp .github/scripts/bot-config.sh /tmp/bot-config.sh
@@ -730,7 +732,8 @@ jobs:
           mc_out=$(python3 /tmp/session-state.py fetch \
             --repo "$GITHUB_REPOSITORY" --lane compliance --thread "pr-$PR_NUMBER" \
             --opencode "$(command -v opencode)" --out "$STATE_OUT" \
-            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" 2>&1)
+            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" \
+            --status-out /tmp/state-status.json --cursor-out /tmp/state-cursor.json 2>&1)
           printf '%s\n' "$mc_out"
           if printf '%s' "$mc_out" | grep -q '^mc: skipped'; then
             CFG="$HOME/.config/opencode/opencode.json"
@@ -742,6 +745,47 @@ jobs:
           fi
           if [ -s "$STATE_OUT" ]; then
             echo "SESSION_ROOT_ID=$(cat "$STATE_OUT")" >> "$GITHUB_ENV"
+          fi
+          # A full turn is normal on a first run, but a lost state is not:
+          # say so when an archive existed and could not be used, or expired.
+          if [ -s /tmp/state-status.json ]; then
+            found=$(jq -r '.found // false' /tmp/state-status.json)
+            restored=$(jq -r '.restored // false' /tmp/state-status.json)
+            cursor_ok=$(jq -r '.cursor // false' /tmp/state-status.json)
+            expired=$(jq -r '.expired // false' /tmp/state-status.json)
+            reason=$(jq -r '.reason // ""' /tmp/state-status.json)
+            note=""
+            if [ "$expired" = "true" ]; then
+              note="state archives for this PR expired (30-day retention); this turn runs a full audit."
+            elif [ "$found" = "true" ] && [ "$restored" != "true" ]; then
+              note="session state existed but could not be restored (${reason:-unknown reason}); this turn runs a full audit."
+            elif [ "$restored" = "true" ] && [ "$cursor_ok" != "true" ]; then
+              note="session restored but carried no change cursor; this turn re-sends the full context."
+            fi
+            if [ -n "$note" ]; then
+              echo "::warning::$note"
+              { echo "### State"; echo; echo "- $note"; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+      - name: Build change delta
+        id: delta
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+        run: |
+          set -u
+          resumed=false
+          [ -n "${SESSION_ROOT_ID:-}" ] && resumed=true
+          bash /tmp/build-delta.sh --repo "$GITHUB_REPOSITORY" --type pr --number "$PR_NUMBER" \
+            --head "$PR_HEAD_SHA" --cursor /tmp/state-cursor.json \
+            --out /tmp/delta.md --next /tmp/state-cursor-next.json --resumed "$resumed" || true
+          if [ -s /tmp/delta.md ]; then
+            echo "delta_available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "delta_available=false" >> "$GITHUB_OUTPUT"
           fi
 
       # ======================================================================
@@ -850,7 +894,7 @@ jobs:
                    PREVIOUS_COMPLIANCE_REPORT COMPLIANCE_HISTORY; do
             if [ -f "/tmp/ctx/$v" ]; then export "$v=$(cat "/tmp/ctx/$v")"; fi
           done
-          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${COMPLIANCE_HISTORY} ${EXCEPTION_REQUEST} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${COMPLIANCE_RULES} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
+          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${COMPLIANCE_HISTORY} ${EXCEPTION_REQUEST} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${COMPLIANCE_RULES} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY} ${EVENTS_SINCE_LAST_RUN}'
           export THREAD_IDENTITY="PR #$PR_NUMBER \"$(printf '%s' "$PR_TITLE" | tr -d '\r\n')\" by @$PR_AUTHOR in $GITHUB_REPOSITORY, head $PR_HEAD_SHA."
           if [ ! -s /tmp/compliance_rules.txt ]; then
             echo "::error::compliance rules file missing; the audit standard cannot be rendered."
@@ -865,15 +909,28 @@ jobs:
           else
             MODE=compliance-first
           fi
+          # Delta turn: the session restored and the change builder produced
+          # a non-empty difference. The full snapshot still goes to the
+          # backup file below.
+          if [ -s /tmp/delta.md ] && [ -n "${SESSION_ROOT_ID:-}" ]; then
+            MODE=compliance-delta
+            export EVENTS_SINCE_LAST_RUN="$(cat /tmp/delta.md)"
+          fi
           mkdir -p /tmp/mirrobot /tmp/mirrobot-context
           SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --system "$MODE" > /tmp/so.tpl
           SKILLS_INSTALL=0 SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --user "$MODE" > /tmp/turn.tpl
+          # Delta turns keep the full stateless user context in the backup:
+          # the session carries it, but compaction must not lose it.
+          if [ "$MODE" = "compliance-delta" ]; then
+            SKILLS_INSTALL=0 SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --user compliance-followup > /tmp/full.tpl
+          fi
           # Placeholder audit at the TEMPLATE level with a cleared environment:
           # every listed placeholder expands to empty, so anything left is a
           # name the renderer does not know. Rendering with real values first
           # would trip on literal ${...} carried by rule documents, PR bodies
           # or thread context, which are data, not prompt text.
-          for f in /tmp/so.tpl /tmp/turn.tpl; do
+          for f in /tmp/so.tpl /tmp/turn.tpl /tmp/full.tpl; do
+            [ -f "$f" ] || continue
             left=$(env -i PATH="$PATH" envsubst "$VARS" < "$f" | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' | sort -u | tr '\n' ' ')
             if [ -n "$left" ]; then
               echo "::error::unresolved placeholder in $f: $left"
@@ -886,6 +943,9 @@ jobs:
           # Per-turn data: the same material the stateless prompt carried, now
           # the user message.
           envsubst "$VARS" < /tmp/turn.tpl > /tmp/mirrobot-context/turn.md
+          if [ -f /tmp/full.tpl ]; then
+            envsubst "$VARS" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md
+          fi
           if [ -f /tmp/head_sha.txt ]; then
             cp -f /tmp/head_sha.txt /tmp/mirrobot-context/head_sha.txt
           else
@@ -1003,11 +1063,14 @@ jobs:
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
           python3 /tmp/export-session.py --out-dir "$TMP_DIR" \
             --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --url-file "${OPENSHARE_URL_FILE:-}"
+            --url-file "${OPENSHARE_URL_FILE:-}" \
+            --state-file /tmp/state-cursor-next.json
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
+          echo "state_lane=${MIRROBOT_LANE}" >> "$GITHUB_OUTPUT"
+          echo "state_thread=${MIRROBOT_THREAD}" >> "$GITHUB_OUTPUT"
 
       - name: Upload session archive
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
@@ -1016,8 +1079,19 @@ jobs:
         with:
           name: ${{ steps.export.outputs.family_artifact }}
           path: ${{ runner.temp }}/${{ steps.export.outputs.family_artifact }}
-          retention-days: 90
+          retention-days: 30
           if-no-files-found: ignore
+
+      - name: Prune superseded state archives
+        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SESSION_STATE_KEEP_HISTORY: ${{ vars.SESSION_STATE_KEEP_HISTORY }}
+        run: |
+          bash /tmp/prune-state-artifacts.sh --repo "$GITHUB_REPOSITORY" \
+            --lane compliance --thread "pr-$PR_NUMBER" \
+            --keep "${{ steps.export.outputs.family_artifact }}"
 
       - name: Upload offline snapshot
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.snapshot_artifact != ''

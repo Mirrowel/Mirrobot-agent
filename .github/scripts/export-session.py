@@ -526,6 +526,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--snapshot", default=os.environ.get("OPENSHARE_SNAPSHOT", "auto"),
                     choices=["auto", "always", "never"],
                     help="auto: offline snapshot only when no live share; always: also with a live share; never: no snapshot")
+    ap.add_argument("--state-file", default="",
+                    help="JSON delta cursor written by the context fetch; carried in the archive's state key")
     args = ap.parse_args(argv[1:])
 
     pub = os.environ.get("SESSION_ARTIFACT_PUBKEY", "").strip()
@@ -663,6 +665,19 @@ def main(argv: list[str]) -> int:
     if mc is not None:
         mc_summary = {k: v for k, v in mc.items() if k != "files"}
 
+    # Delta cursor: the next run diffs the thread against this snapshot. A
+    # malformed cursor is dropped, never fatal; the next turn is simply full.
+    state = None
+    if args.state_file and Path(args.state_file).is_file():
+        try:
+            state = json.loads(Path(args.state_file).read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or not isinstance(state.get("v"), int):
+                raise ValueError("not a cursor object")
+        except Exception as exc:  # noqa: BLE001 - cursor is best-effort
+            state = None
+            warnings.append(f"delta cursor not archived: {exc}")
+            print(f"::warning::delta cursor not archived ({exc}); the next turn runs full context")
+
     archive = {
         "format": "mirrobot-archive",
         "v": 3,
@@ -682,10 +697,12 @@ def main(argv: list[str]) -> int:
             "snapshot_note": snapshot_note,
             "live": live,
             "mc": mc_summary,
+            "state": bool(state),
         },
         "skills": {"loaded": loaded, "required": required},
         "sessions": exports,
         "mc": mc,
+        "state": state,
     }
     payload = json.dumps(archive, ensure_ascii=False).encode("utf-8")
     blob = mrb3.seal(payload, pub, state_key or None, openssl_path)

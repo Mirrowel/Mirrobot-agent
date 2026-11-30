@@ -332,7 +332,10 @@ RSA **public** key (PEM) sealing the session archive, the snapshot artifact and 
 openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
 ```
 
-Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (90 days), then replacing it.
+Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (30 days), then replacing it.
+
+### `SESSION_STATE_KEEP_HISTORY` (optional)
+Unset means the newest archive replaces the previous one for the same lane and thread: after each upload the superseded archives are deleted, because the newest archive already contains every earlier turn of that session. Set to `true` to keep them until their 30-day retention expires. Superseded snapshots for the thread are pruned the same way.
 
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
 Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.

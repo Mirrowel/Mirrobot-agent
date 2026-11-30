@@ -1292,6 +1292,8 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
   row yes "openshare: $wf copies mrb3 next to the exporter" "$(grep -q 'cp mrb3.py /tmp/mrb3.py' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passes the state key"       "$(grep -q 'SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf archive upload wired"       "$(grep -q 'name: ${{ steps.export.outputs.family_artifact }}' "$WFF" && grep -q 'if-no-files-found: ignore' "$WFF" && echo yes || echo no)"
+  row yes "openshare: $wf state archive kept 30 days" "$(awk '/name: Upload session archive/{f=1} f&&/retention-days:/{print; exit}' "$WFF" | grep -q 'retention-days: 30' && echo yes || echo no)"
+  row yes "openshare: $wf prunes superseded archives" "$(grep -q 'Prune superseded state archives' "$WFF" && grep -q 'prune-state-artifacts.sh' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf offline snapshot upload wired" "$(grep -q 'name: ${{ steps.export.outputs.snapshot_artifact }}' "$WFF" && grep -q 'retention-days: 7' "$WFF" && echo yes || echo no)"
   # Stateful compliance: only this lane restores a session and owns a
   # standing-orders file yet. The other lanes stay stateless until their
@@ -1304,6 +1306,12 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
     row yes "state: $wf writes the context backup"      "$(grep -q '/tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
     row yes "state: $wf passes the standing-orders path" "$(grep -q 'standing-orders-path: /tmp/mirrobot/standing-orders.md' "$WFF" && echo yes || echo no)"
     row yes "state: $wf fails closed on unresolved prompt placeholders" "$(grep -q 'unresolved placeholder in' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf records state status and cursor" "$(grep -q -- '--status-out /tmp/state-status.json' "$WFF" && grep -q -- '--cursor-out /tmp/state-cursor.json' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf warns when state existed but was lost" "$(grep -q 'could not be restored' "$WFF" && grep -q 'expired (30-day retention)' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf builds the change delta"         "$(grep -q 'Build change delta' "$WFF" && grep -q 'build-delta.sh' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && echo yes || echo no)"
   else
     row no "state: $wf has no resume step"              "$(grep -q 'Restore compliance session state' "$WFF" && echo yes || echo no)"
   fi
@@ -1523,7 +1531,7 @@ PYEOF
   # Compliance carries the facts part (repo, PR, head, base, run type) in the
   # system channel; its title/author ride the per-turn context. Every primary
   # prompt still states the thread it serves.
-  check "identity: every primary prompt prints the thread identity" "7" "$(grep -lE '^(thread-identity|compliance-facts)$' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | wc -l | tr -d ' ')"
+  check "identity: every primary prompt prints the thread identity" "8" "$(grep -lE '^(thread-identity|compliance-facts)$' "$SCRIPT_DIR"/../prompts/manifests/*.manifest | wc -l | tr -d ' ')"
   check "identity: every lane exports THREAD_IDENTITY" "5" "$(for w in pr-review bot-reply bot-reply-guest issue-comment compliance-check; do grep -q 'THREAD_IDENTITY=' "$SCRIPT_DIR/../workflows/$w.yml" && echo "$w"; done | wc -l | tr -d ' ')"
   # The identity is composed before the PR head is resolved (live-caught:
   # "head ."), so it must not read PR_HEAD_SHA there.
@@ -3505,6 +3513,174 @@ if [ "$PARALLEL" = 1 ]; then
 else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then sec_48_compliance_rules; fi
+section_end
+fi
+
+# ---- state storage and the change delta ------------------------------------
+SECTION_NAME='state storage (prune, delta cursor)'
+state_storage_section() {
+  local T="$WORK/state" old new r rc
+  mkdir -p "$T/bin" "$T/fix"
+  old=1111111111111111111111111111111111111111
+  new=2222222222222222222222222222222222222222
+
+  # ---- prune: one archive per thread, opt-out, dry-run ----
+  cat > "$T/bin/gh" <<'PRUNEGH'
+#!/usr/bin/env bash
+echo "$*" >> "$GHLOG"
+case "$*" in
+  api\ repos/o/r/actions/artifacts*)
+    printf '1\tstate-compliance-pr-25-100-1.enc\n2\tstate-compliance-pr-25-101-1.enc\n3\tstate-compliance-pr-26-101-1.enc\n4\tstate-compliance-pr-25-102-1.enc\n5\tstate-guest-o-r-pr-5-100-1.enc\n6\tstate-guest-o-r-pr-5-101-1.enc\n'
+    ;;
+  api\ -X\ DELETE\ repos/o/r/actions/artifacts/1) echo deleted ;;
+  api\ -X\ DELETE\ repos/o/r/actions/artifacts/2) echo deleted ;;
+  api\ -X\ DELETE\ repos/o/r/actions/artifacts/5) echo deleted ;;
+  api\ -X\ DELETE\ repos/o/r/actions/artifacts/9) echo "boom" >&2; exit 1 ;;
+  *) echo "stub: $*" >&2; exit 1 ;;
+esac
+PRUNEGH
+  chmod +x "$T/bin/gh"
+  rm -f "$T/gh.log"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" bash "$SCRIPT_DIR/prune-state-artifacts.sh" \
+    --repo o/r --lane compliance --thread pr-25 --keep state-compliance-pr-25-102-1.enc 2>&1)
+  rc=$?
+  check "prune: deletes exactly the superseded same-thread archives" "0" "$rc"
+  check "prune: other threads are untouched" yes "$(grep -q 'artifacts/3' "$T/gh.log" && echo no || echo yes)"
+  check "prune: the upload of this run is never deleted" yes "$(grep -q 'artifacts/4' "$T/gh.log" && echo no || echo yes)"
+  rm -f "$T/gh.log"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" bash "$SCRIPT_DIR/prune-state-artifacts.sh" \
+    --repo o/r --lane compliance --thread pr-25 --keep state-compliance-pr-25-102-1.enc --dry-run 2>&1)
+  check "prune: a dry run deletes nothing" yes "$(grep -q 'DELETE' "$T/gh.log" && echo no || echo yes)"
+  rm -f "$T/gh.log"
+  r=$(SESSION_STATE_KEEP_HISTORY=true PATH="$T/bin:$PATH" GHLOG="$T/gh.log" bash "$SCRIPT_DIR/prune-state-artifacts.sh" \
+    --repo o/r --lane compliance --thread pr-25 --keep state-compliance-pr-25-102-1.enc 2>&1)
+  check "prune: keep-history makes no API call" yes "$([ -s "$T/gh.log" ] && echo no || echo yes)"
+  # Guest threads carry a repo path: the exporter slugifies it and so must the prune.
+  rm -f "$T/gh.log"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" bash "$SCRIPT_DIR/prune-state-artifacts.sh" \
+    --repo o/r --lane guest --thread "o/r-pr-5" --keep state-guest-o-r-pr-5-101-1.enc 2>&1)
+  check "prune: a slashed guest thread matches its slugged artifact" yes "$(grep -q 'artifacts/5' "$T/gh.log" && echo yes || echo no)"
+  # A failed delete warns and never fails the run.
+  cat > "$T/bin/gh" <<'FAILGH'
+#!/usr/bin/env bash
+case "$*" in
+  api\ repos/o/r/actions/artifacts*) printf '9\tstate-compliance-pr-25-99-1.enc\n' ;;
+  *) echo "denied" >&2; exit 1 ;;
+esac
+FAILGH
+  chmod +x "$T/bin/gh"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" bash "$SCRIPT_DIR/prune-state-artifacts.sh" \
+    --repo o/r --lane compliance --thread pr-25 --keep state-compliance-pr-25-102-1.enc 2>&1)
+  rc=$?
+  check "prune: a failed delete warns and exits 0" yes "$([ "$rc" = 0 ] && printf '%s' "$r" | grep -q 'could not delete' && echo yes || echo no)"
+
+  # ---- delta: cursor diff, edits, deletions, force push, cursor round-trip ----
+  cat > "$T/bin/gh" <<'DELTAGH'
+#!/usr/bin/env bash
+echo "$*" >> "$GHLOG"
+case "$*" in
+  api\ repos/o/r/issues/12) cat "$FIX/issue.json" ;;
+  *"/issues/12/comments"*) cat "$FIX/comments.json" ;;
+  *"/pulls/12/reviews"*) cat "$FIX/reviews.json" ;;
+  *"/pulls/12/comments"*) cat "$FIX/review_comments.json" ;;
+  *"/issues/12/timeline"*) cat "$FIX/timeline.json" ;;
+  *"/compare/"*)
+    [ -n "${COMPARE_JSON:-}" ] && [ -s "${COMPARE_JSON:-}" ] && cat "$COMPARE_JSON" || exit 1 ;;
+  *) echo "stub: $*" >&2; exit 1 ;;
+esac
+DELTAGH
+  chmod +x "$T/bin/gh"
+  body_old="Original body text"
+  hash_old=$(printf %s "$body_old" | sha256sum | cut -c1-16 2>/dev/null || printf %s "$body_old" | shasum -a 256 | cut -c1-16)
+  cat > "$T/fix/issue.json" <<EOF
+{"title":"New title","body":"Rewritten body","state":"open","draft":false,
+ "labels":[{"name":"bug"},{"name":"severity: minor"}],
+ "base":{"ref":"main"},"pull_request":{}}
+EOF
+  cat > "$T/fix/comments.json" <<EOF
+[{"id":1,"user":{"login":"alice"},"created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:00:00Z","body":"unchanged old comment"},
+ {"id":2,"user":{"login":"bob"},"created_at":"2026-11-30T10:05:00Z","updated_at":"2026-11-30T12:00:00Z","body":"edited comment text"},
+ {"id":3,"user":{"login":"carol"},"created_at":"2026-11-30T13:00:00Z","updated_at":"2026-11-30T13:00:00Z","body":"brand new comment"}]
+EOF
+  cat > "$T/fix/reviews.json" <<EOF
+[{"id":9,"user":{"login":"dave"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-30T09:00:00Z","body":"was approved before"},
+ {"id":10,"user":{"login":"erin"},"state":"APPROVED","submitted_at":"2026-11-30T14:00:00Z","body":"new approval"}]
+EOF
+  cat > "$T/fix/review_comments.json" <<EOF
+[{"id":11,"user":{"login":"frank"},"path":"a.py","line":3,"created_at":"2026-11-30T09:30:00Z","updated_at":"2026-11-30T11:30:00Z","body":"inline edited"},
+ {"id":12,"user":{"login":"gina"},"path":"b.py","line":7,"created_at":"2026-11-30T15:00:00Z","updated_at":"2026-11-30T15:00:00Z","body":"inline new"}]
+EOF
+  cat > "$T/fix/timeline.json" <<EOF
+[{"id":99,"event":"commented","actor":{"login":"x"}},
+ {"id":101,"event":"labeled","actor":{"login":"alice"},"label":{"name":"documentation"}},
+ {"id":102,"event":"renamed","actor":{"login":"alice"},"rename":{"from":"Old title","to":"New title"}},
+ {"id":103,"event":"head_ref_force_pushed","actor":{"login":"bob"}}]
+EOF
+  cat > "$T/fix/cursor.json" <<EOF
+{"v":1,"ts":"2026-11-30T08:00:00Z","head":"$old","title":"Old title","body_h":"$hash_old",
+ "labels":["bug"],"state":"open","draft":false,"base":"main",
+ "comments":{"1":{"u":"2026-11-30T10:00:00Z"},"2":{"u":"2026-11-30T10:05:00Z"},"5":{"u":"2026-11-30T09:00:00Z"}},
+ "reviews":{"9":{"h":"aaaaaaaaaaaaaaaa","s":"APPROVED"}},
+ "review_comments":{"11":{"u":"2026-11-30T09:30:00Z"}},
+ "timeline":100}
+EOF
+  rm -f "$T/gh.log" "$T/delta.md" "$T/next.json"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
+    --repo o/r --type pr --number 12 --head "$new" \
+    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed true 2>&1)
+  check "delta: builds on a resumed session" yes "$([ -s "$T/delta.md" ] && echo yes || echo no)"
+  check "delta: new comments are carried, unchanged ones are not" yes \
+    "$(grep -q 'brand new comment' "$T/delta.md" && ! grep -q 'unchanged old comment' "$T/delta.md" && echo yes || echo no)"
+  check "delta: edited comments show the current text" yes "$(grep -q 'edited comment text' "$T/delta.md" && echo yes || echo no)"
+  check "delta: deleted comments are named" yes "$(grep -q 'id 5.*removed' "$T/delta.md" && echo yes || echo no)"
+  check "delta: review state changes are reported" yes "$(grep -q 'APPROVED -> CHANGES_REQUESTED' "$T/delta.md" && echo yes || echo no)"
+  check "delta: new reviews and inline comments are carried" yes \
+    "$(grep -q 'new approval' "$T/delta.md" && grep -q 'inline new' "$T/delta.md" && echo yes || echo no)"
+  check "delta: edited inline comments show the current text" yes "$(grep -q 'inline edited' "$T/delta.md" && echo yes || echo no)"
+  check "delta: a rewritten branch is called out" yes "$(grep -q 'rewritten or force-pushed' "$T/delta.md" && echo yes || echo no)"
+  check "delta: title and label changes are reported" yes \
+    "$(grep -q 'title changed from "Old title" to "New title"' "$T/delta.md" && grep -q 'labels added: severity: minor' "$T/delta.md" && echo yes || echo no)"
+  check "delta: a body edit carries the new body" yes "$(grep -q 'Rewritten body' "$T/delta.md" && echo yes || echo no)"
+  check "delta: force-push and label events do not duplicate the diffs" yes \
+    "$(grep -q 'force-pushed the head' "$T/delta.md" && ! grep -q 'added label "documentation"' "$T/delta.md" && echo yes || echo no)"
+  check "delta: the next cursor carries the new head" "$new" "$(jq -r '.head' "$T/next.json" 2>/dev/null)"
+  check "delta: the next cursor carries the timeline high-water mark" "103" "$(jq -r '.timeline' "$T/next.json" 2>/dev/null)"
+  check "delta: the next cursor tracks the edited comment time" "2026-11-30T12:00:00Z" \
+    "$(jq -r '.comments["2"].u' "$T/next.json" 2>/dev/null)"
+
+  # Normal history: an ancestor compare lists the new commits.
+  cat > "$T/fix/compare.json" <<EOF
+{"status":"ahead","commits":[{"sha":"3333333333333333333333333333333333333333","commit":{"message":"fix: correct the parser\\n\\nbody"}}]}
+EOF
+  rm -f "$T/delta.md"
+  COMPARE_JSON="$T/fix/compare.json" PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" \
+    bash "$SCRIPT_DIR/build-delta.sh" --repo o/r --type pr --number 12 --head "$new" \
+    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed true >/dev/null 2>&1
+  check "delta: fast-forward commits are listed" yes \
+    "$(grep -q 'head moved' "$T/delta.md" && grep -q 'fix: correct the parser' "$T/delta.md" && echo yes || echo no)"
+
+  # No cursor: a full turn, but the cursor is still recorded.
+  rm -f "$T/delta.md" "$T/next.json"
+  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
+    --repo o/r --type pr --number 12 --head "$new" \
+    --cursor "$T/missing.json" --out "$T/delta.md" --next "$T/next.json" --resumed true 2>&1)
+  check "delta: no cursor means no delta block" yes "$([ ! -s "$T/delta.md" ] && echo yes || echo no)"
+  check "delta: no cursor still records the next cursor" yes "$([ -s "$T/next.json" ] && echo yes || echo no)"
+  # Not resumed (state lost): a cursor is not used.
+  rm -f "$T/delta.md"
+  PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
+    --repo o/r --type pr --number 12 --head "$new" \
+    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed false >/dev/null 2>&1
+  check "delta: a lost session produces no delta" yes "$([ ! -s "$T/delta.md" ] && echo yes || echo no)"
+}
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then state_storage_section; fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then state_storage_section; fi
 section_end
 fi
 
