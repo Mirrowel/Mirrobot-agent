@@ -129,7 +129,7 @@ Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one 
 
 The stateful lanes split that prompt by channel. `--system` renders the rule side (mission, severity, protocols, the security brief's role and the thread facts) into a standing-orders file that the lane adds to opencode's `instructions`, so those rules are present on every request and survive compaction; `--user` renders the per-turn data (trigger message, thread context, PR body, changed files, previous report) into the user message. The same per-turn text is written to `/tmp/mirrobot-context/turn.md`, a read-only backup the agent consults only if its context appears lost. The stateless render remains the union of both channels, and the fixtures pin that the split drops no line.
 
-Context stops being environment data once it is inside the prompt. The runner echoes a step's environment into the log before the step runs, so every lane clears the large prompt variables from `GITHUB_ENV` immediately after assembly; nothing reads them later, and the text lives on in the prompt files and the turn backup.
+Context stops being environment data once it is inside the prompt. The runner echoes a step's environment into the log before the step runs, so the lanes that assemble in their own step (compliance, PR review) write the large blocks to files and the assembly reads them from there; the conversational lanes clear the large variables from `GITHUB_ENV` right after assembly. Nothing reads them later, and the text lives on in the prompt files and the turn backup.
 
 Full authoring guide: [customization.md](customization.md#prompts).
 

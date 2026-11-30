@@ -511,32 +511,35 @@ jobs:
 
           # Assemble the metadata context block (discussion lives in
           # THREAD_CONTEXT / PREVIOUS_BOT_REVIEWS / AGENT_REVIEW_HISTORY,
-          # exported by fetch-pr-discussion.sh)
+          # exported by fetch-pr-discussion.sh). It goes to a file, not the
+          # job environment: exported context is printed by every later step.
+          mkdir -p /tmp/ctx
           CONTEXT_DELIMITER="GH_PR_CONTEXT_DELIMITER_$(openssl rand -hex 8)"
-          echo "PULL_REQUEST_CONTEXT<<$CONTEXT_DELIMITER" >> "$GITHUB_ENV"
-          echo "Number: #$PR_NUMBER" >> "$GITHUB_ENV"
-          echo "Title: $title" >> "$GITHUB_ENV"
-          echo "Author: $author" >> "$GITHUB_ENV"
-          echo "Created At: $created_at" >> "$GITHUB_ENV"
-          echo "Base Branch (target): $base_branch" >> "$GITHUB_ENV"
-          echo "Head Branch (source): $head_branch" >> "$GITHUB_ENV"
-          echo "State: $state" >> "$GITHUB_ENV"
-          echo "Additions: $additions" >> "$GITHUB_ENV"
-          echo "Deletions: $deletions" >> "$GITHUB_ENV"
-          echo "Total Commits: $total_commits" >> "$GITHUB_ENV"
-          echo "Changed Files: $changed_files_count $changed_files_summary - per-file compact list: /tmp/kit/$PR_NUMBER/changed-files.txt" >> "$GITHUB_ENV"
-          echo "<pull_request_body>" >> "$GITHUB_ENV"
-          echo "$title" >> "$GITHUB_ENV"
-          echo "---" >> "$GITHUB_ENV"
-          echo "$body" >> "$GITHUB_ENV"
-          echo "</pull_request_body>" >> "$GITHUB_ENV"
-          echo "<linked_issues>" >> "$GITHUB_ENV"
-          echo "$linked_issues" >> "$GITHUB_ENV"
-          echo "</linked_issues>" >> "$GITHUB_ENV"
-          echo "<cross_references>" >> "$GITHUB_ENV"
-          echo "$references" >> "$GITHUB_ENV"
-          echo "</cross_references>" >> "$GITHUB_ENV"
-          echo "$CONTEXT_DELIMITER" >> "$GITHUB_ENV"
+          echo "PULL_REQUEST_CONTEXT<<$CONTEXT_DELIMITER" >> /tmp/ctx/stream
+          echo "Number: #$PR_NUMBER" >> /tmp/ctx/stream
+          echo "Title: $title" >> /tmp/ctx/stream
+          echo "Author: $author" >> /tmp/ctx/stream
+          echo "Created At: $created_at" >> /tmp/ctx/stream
+          echo "Base Branch (target): $base_branch" >> /tmp/ctx/stream
+          echo "Head Branch (source): $head_branch" >> /tmp/ctx/stream
+          echo "State: $state" >> /tmp/ctx/stream
+          echo "Additions: $additions" >> /tmp/ctx/stream
+          echo "Deletions: $deletions" >> /tmp/ctx/stream
+          echo "Total Commits: $total_commits" >> /tmp/ctx/stream
+          echo "Changed Files: $changed_files_count $changed_files_summary - per-file compact list: /tmp/kit/$PR_NUMBER/changed-files.txt" >> /tmp/ctx/stream
+          echo "<pull_request_body>" >> /tmp/ctx/stream
+          echo "$title" >> /tmp/ctx/stream
+          echo "---" >> /tmp/ctx/stream
+          echo "$body" >> /tmp/ctx/stream
+          echo "</pull_request_body>" >> /tmp/ctx/stream
+          echo "<linked_issues>" >> /tmp/ctx/stream
+          echo "$linked_issues" >> /tmp/ctx/stream
+          echo "</linked_issues>" >> /tmp/ctx/stream
+          echo "<cross_references>" >> /tmp/ctx/stream
+          echo "$references" >> /tmp/ctx/stream
+          echo "</cross_references>" >> /tmp/ctx/stream
+          echo "$CONTEXT_DELIMITER" >> /tmp/ctx/stream
+          bash .github/scripts/context-env-split.sh /tmp/ctx/stream /tmp/ctx
           echo "PR_HEAD_SHA=$(echo "$pr_json" | jq -r .headRefOid)" >> $GITHUB_ENV
           # Run-start timestamp (runner clock, ~equal to run creation): the
           # footer verifier attributes reviews to THIS run by submitted_at >
@@ -562,11 +565,15 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if ! bash .github/scripts/fetch-pr-discussion.sh "$PR_NUMBER"; then
+          mkdir -p /tmp/ctx
+          if GITHUB_ENV=/tmp/ctx/stream bash .github/scripts/fetch-pr-discussion.sh "$PR_NUMBER" \
+             && bash .github/scripts/context-env-split.sh /tmp/ctx/stream /tmp/ctx; then
+            :
+          else
             echo "::warning::Discussion context unavailable - proceeding with empty discussion blocks."
-            echo "THREAD_CONTEXT=(Discussion context unavailable.)" >> "$GITHUB_ENV"
-            echo "PREVIOUS_BOT_REVIEWS=(No previous reviews by this agent yet.)" >> "$GITHUB_ENV"
-            echo "AGENT_REVIEW_HISTORY=(No older reviews by this agent.)" >> "$GITHUB_ENV"
+            printf '%s' "(Discussion context unavailable.)" > /tmp/ctx/THREAD_CONTEXT
+            printf '%s' "(No previous reviews by this agent yet.)" > /tmp/ctx/PREVIOUS_BOT_REVIEWS
+            printf '%s' "(No older reviews by this agent.)" > /tmp/ctx/AGENT_REVIEW_HISTORY
           fi
 
       - name: Determine Review Type and Last Reviewed SHA
@@ -951,7 +958,6 @@ jobs:
           IS_FIRST_REVIEW: ${{ steps.review_type.outputs.is_first_review }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_HEAD_SHA: ${{ env.PR_HEAD_SHA }}
-          PULL_REQUEST_CONTEXT: ${{ env.PULL_REQUEST_CONTEXT }}
           REQUESTER_CONTEXT: ${{ steps.requester.outputs.requester_context }}
           TRUST_CONTEXT: ${{ env.TRUST_CONTEXT }}
           TRUST_CONTEXT_WARNING: ${{ env.TRUST_CONTEXT_WARNING }}
@@ -983,6 +989,12 @@ jobs:
               *) THREAD_IDENTITY="${THREAD_IDENTITY:-} (self-review: the author is you)"; export THREAD_IDENTITY ;;
             esac
           fi
+          # Thread data is read from files, never the job environment: an
+          # exported block would be printed by every later step.
+          for v in THREAD_CONTEXT PREVIOUS_BOT_REVIEWS AGENT_REVIEW_HISTORY \
+                   PULL_REQUEST_CONTEXT; do
+            if [ -f "/tmp/ctx/$v" ]; then export "$v=$(cat "/tmp/ctx/$v")"; fi
+          done
           VARS='${REVIEW_TYPE} ${PR_AUTHOR} ${PR_NUMBER} ${GITHUB_REPOSITORY} ${PR_HEAD_SHA} ${PULL_REQUEST_CONTEXT} ${DIFF_FILE_PATH} ${TRIGGER_MESSAGE} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${THREAD_CONTEXT} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${REBASE_CONTEXT} ${LABEL_PALETTE} ${THREAD_IDENTITY}'
           # Prepend the security brief (with the verified requester + trust context lines)
           { envsubst '$REQUESTER_CONTEXT $TRUST_CONTEXT $TRUST_CONTEXT_WARNING $TRUST_CONTEXT_ERA $TRUSTED_PEOPLE' < /tmp/security-brief.md; SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh "$MANIFEST" | DIFF_FILE_PATH="$DIFF_FILE_PATH" envsubst "$VARS"; } > "$TMP_DIR/assembled_prompt.txt"

@@ -480,12 +480,13 @@ jobs:
               | sort_by(.created_at)
             ')
           report_count=$(printf '%s' "$all_reports" | jq 'length')
+          mkdir -p /tmp/ctx
           if [ "$report_count" -eq 0 ]; then
             echo "REVIEW_TYPE=FIRST" >> "$GITHUB_ENV"
             echo "LAST_COMPLIANCE_SHA=" >> "$GITHUB_ENV"
             echo "EXCLUDE_COMMENT_IDS=" >> "$GITHUB_ENV"
-            echo "PREVIOUS_COMPLIANCE_REPORT=(No previous compliance report - this is a FIRST compliance run.)" >> "$GITHUB_ENV"
-            echo "COMPLIANCE_HISTORY=(No older compliance reports.)" >> "$GITHUB_ENV"
+            printf '%s' "(No previous compliance report - this is a FIRST compliance run.)" > /tmp/ctx/PREVIOUS_COMPLIANCE_REPORT
+            printf '%s' "(No older compliance reports.)" > /tmp/ctx/COMPLIANCE_HISTORY
             echo "::notice::No previous compliance report; FIRST run."
             exit 0
           fi
@@ -505,12 +506,7 @@ jobs:
             | join("\n\n")
           ')
           [ -n "$older_history" ] || older_history="(No older compliance reports.)"
-          HISTORY_DELIMITER="GH_COMPLIANCE_HISTORY_$(openssl rand -hex 8)"
-          {
-            printf 'COMPLIANCE_HISTORY<<%s\n' "$HISTORY_DELIMITER"
-            printf '%s\n' "$older_history"
-            printf '%s\n' "$HISTORY_DELIMITER"
-          } >> "$GITHUB_ENV"
+          printf '%s' "$older_history" > /tmp/ctx/COMPLIANCE_HISTORY
           # latest_body renders WHOLE into the prompt, deliberately: it is
           # this agent's own previous audit and the re-verification input
           # (every warning must be re-checked) - the one body-chars does not
@@ -521,12 +517,7 @@ jobs:
           # Dedup: the elevated report and its history must not repeat in
           # thread context.
           echo "EXCLUDE_COMMENT_IDS=$latest_id${older_ids:+,$older_ids}" >> "$GITHUB_ENV"
-          RPT_DELIMITER="GH_PREV_REPORT_$(openssl rand -hex 8)"
-          {
-            printf 'PREVIOUS_COMPLIANCE_REPORT<<%s\n' "$RPT_DELIMITER"
-            printf '%s\n' "$latest_body"
-            printf '%s\n' "$RPT_DELIMITER"
-          } >> "$GITHUB_ENV"
+          printf '%s' "$latest_body" > /tmp/ctx/PREVIOUS_COMPLIANCE_REPORT
           echo "::notice::Previous compliance report found (commit ${latest_sha:0:10}); FOLLOW-UP run."
 
       - name: Fetch PR discussion (three-block context)
@@ -539,11 +530,15 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if ! bash .github/scripts/fetch-pr-discussion.sh "$PR_NUMBER"; then
+          mkdir -p /tmp/ctx
+          if GITHUB_ENV=/tmp/ctx/stream bash .github/scripts/fetch-pr-discussion.sh "$PR_NUMBER" \
+             && bash .github/scripts/context-env-split.sh /tmp/ctx/stream /tmp/ctx; then
+            :
+          else
             echo "::warning::Discussion context unavailable - proceeding with empty discussion blocks."
-            echo "THREAD_CONTEXT=(Discussion context unavailable.)" >> "$GITHUB_ENV"
-            echo "PREVIOUS_BOT_REVIEWS=(No previous reviews by this agent yet.)" >> "$GITHUB_ENV"
-            echo "AGENT_REVIEW_HISTORY=(No older reviews by this agent.)" >> "$GITHUB_ENV"
+            printf '%s' "(Discussion context unavailable.)" > /tmp/ctx/THREAD_CONTEXT
+            printf '%s' "(No previous reviews by this agent yet.)" > /tmp/ctx/PREVIOUS_BOT_REVIEWS
+            printf '%s' "(No older reviews by this agent.)" > /tmp/ctx/AGENT_REVIEW_HISTORY
           fi
 
       # ======================================================================
@@ -834,13 +829,8 @@ jobs:
           CHANGED_FILES: ${{ steps.pr_info.outputs.changed_files }}
           CHANGED_FILES_JSON: ${{ steps.pr_info.outputs.files_json }}
           PR_LABELS: ${{ steps.pr_info.outputs.labels_json }}
-          PREVIOUS_COMPLIANCE_REPORT: ${{ env.PREVIOUS_COMPLIANCE_REPORT }}
-          COMPLIANCE_HISTORY: ${{ env.COMPLIANCE_HISTORY }}
           EXCEPTION_REQUEST: ${{ inputs.request }}
           TRIGGER_MESSAGE: ${{ env.TRIGGER_MESSAGE }}
-          THREAD_CONTEXT: ${{ env.THREAD_CONTEXT }}
-          PREVIOUS_BOT_REVIEWS: ${{ env.PREVIOUS_BOT_REVIEWS }}
-          AGENT_REVIEW_HISTORY: ${{ env.AGENT_REVIEW_HISTORY }}
           REVIEW_TYPE: ${{ env.REVIEW_TYPE }}
           INCREMENTAL_DIFF_PATH: ${{ steps.diff.outputs.incremental_diff_path }}
           REPORT_TEMPLATE: ${{ steps.template.outputs.TEMPLATE_PATH }}
@@ -854,6 +844,12 @@ jobs:
         run: |
           set -eu
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          # Thread data is read from files, never the job environment: an
+          # exported block would be printed by every later step.
+          for v in THREAD_CONTEXT PREVIOUS_BOT_REVIEWS AGENT_REVIEW_HISTORY \
+                   PREVIOUS_COMPLIANCE_REPORT COMPLIANCE_HISTORY; do
+            if [ -f "/tmp/ctx/$v" ]; then export "$v=$(cat "/tmp/ctx/$v")"; fi
+          done
           VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${COMPLIANCE_HISTORY} ${EXCEPTION_REQUEST} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${COMPLIANCE_RULES} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
           export THREAD_IDENTITY="PR #$PR_NUMBER \"$(printf '%s' "$PR_TITLE" | tr -d '\r\n')\" by @$PR_AUTHOR in $GITHUB_REPOSITORY, head $PR_HEAD_SHA."
           if [ ! -s /tmp/compliance_rules.txt ]; then

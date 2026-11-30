@@ -1251,6 +1251,11 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
   row yes "noise: $wf clears large prompt context"     "$(grep -q 'Clear large prompt context (env hygiene)' "$WFF" && echo yes || echo no)"
   row yes "noise: $wf clears thread data"              "$(grep -A6 'Clear large prompt context' "$WFF" | grep -qE 'THREAD_CONTEXT|ISSUE_CONTEXT' && echo yes || echo no)"
   row yes "noise: $wf clears before post-run"          "$(awk '/Clear large prompt context/{c=NR} /Post-run cleanup and usage stats/{p=NR; exit} END{exit !(c && p && c < p)}' "$WFF" && echo yes || echo no)"
+  # The two lanes that assemble in their own step route the context through
+  # files, so it never enters the job environment at all.
+  if [ "$wf" = compliance-check ] || [ "$wf" = pr-review ]; then
+    row yes "noise: $wf routes context through files"  "$(grep -q 'context-env-split.sh' "$WFF" && grep -q 'cat "/tmp/ctx/' "$WFF" && echo yes || echo no)"
+  fi
   # Bare stats only: --models would EXPOSE model names; --days is pointless
   # on a fresh runner (history = this run).
   row no  "stats: $wf runs bare stats (no --models)"  "$(grep -q 'stats --models' "$WFF" && echo yes || echo no)"
@@ -2755,6 +2760,18 @@ check "split unit: index marker at the base path" yes \
 check "split unit: idempotent on an existing index" "0" \
   "$(N1=$(ls "$SD_TMP/big.txt".part* | wc -l); bash "$SCRIPT_DIR/split-diff.sh" "$SD_TMP/big.txt" 1000 >/dev/null 2>&1; N2=$(ls "$SD_TMP/big.txt".part* | wc -l); echo $((N2 - N1)))"
 rm -rf "$SD_TMP"
+# context-env-split.sh: prompt context travels in files, never the job
+# environment (an exported block is printed by every later step).
+CS_TMP=$(mktemp -d)
+printf 'THREAD_CONTEXT<<D1\nline one\n\nline three\nD1\nSMALL=value here\n' > "$CS_TMP/stream"
+bash "$SCRIPT_DIR/context-env-split.sh" "$CS_TMP/stream" "$CS_TMP/out"
+check "ctx split: multiline value preserved verbatim" "line one
+
+line three" "$(cat "$CS_TMP/out/THREAD_CONTEXT")"
+check "ctx split: value carries no trailing newline" "no" \
+  "$(tail -c1 "$CS_TMP/out/THREAD_CONTEXT" | grep -q '^$' && echo yes || echo no)"
+check "ctx split: single-line value preserved" "value here" "$(cat "$CS_TMP/out/SMALL")"
+rm -rf "$CS_TMP"
 
 }
 if [ "$PARALLEL" = 1 ]; then
