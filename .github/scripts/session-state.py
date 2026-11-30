@@ -38,9 +38,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import mrb3  # noqa: E402
+_HERE = Path(__file__).resolve()
+for _base in _HERE.parents:  # workflow copies live in /tmp: fewer parents there
+    if (_base / "mrb3.py").is_file():
+        sys.path.insert(0, str(_base))
+        break
+sys.path.insert(0, str(_HERE.parent))
+import mrb3  # noqa: E402 - sibling module, shipped next to this script
 
 API = "https://api.github.com"
 UA = "mirrobot-session-state/1.0"

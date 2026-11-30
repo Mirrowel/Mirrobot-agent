@@ -1353,6 +1353,24 @@ row yes "openshare: exporter offline tool fetch (ref)"   "$(grep -q 'TOOLS_OFFLI
 row yes "openshare: exporter dist from release asset"    "$(grep -q 'viewer-dist-' "$SCRIPT_DIR/export-session.py" && grep -q 'releases?per_page' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
 row yes "openshare: exporter gate warning wired"         "$(grep -q '::warning::' "$SCRIPT_DIR/export-session.py" && grep -q 'NOT login-gated' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
 row yes "openshare: exporter snapshot degrade note"      "$(grep -q 'raw exports intact' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
+# The workflows copy these tools into /tmp. A repo-layout import hides the
+# break there (one fix landed, the sibling stayed broken), so probe a shallow
+# layout where `mrb3.py` sits in an ancestor: the tools must FIND it, not
+# rely on `parents[2]` or a same-directory copy.
+_SHALLOW_DIR="$(mktemp -d)"
+mkdir -p "$_SHALLOW_DIR/tools"
+cp "$SCRIPT_DIR/export-session.py" "$SCRIPT_DIR/session-state.py" "$_SHALLOW_DIR/tools/" 2>/dev/null || true
+cp "$SCRIPT_DIR/../../mrb3.py" "$_SHALLOW_DIR/" 2>/dev/null || true
+_SH_PY=""
+for cand in python3 python; do "$cand" -c 'import sys' >/dev/null 2>&1 && { _SH_PY="$cand"; break; }; done
+_SH_SS=skip; _SH_EX=skip
+if [ -n "$_SH_PY" ] && [ -f "$_SHALLOW_DIR/mrb3.py" ]; then
+  "$_SH_PY" "$_SHALLOW_DIR/tools/session-state.py" --help >/dev/null 2>&1 && _SH_SS=yes || _SH_SS=no
+  "$_SH_PY" "$_SHALLOW_DIR/tools/export-session.py" --help >/dev/null 2>&1 && _SH_EX=yes || _SH_EX=no
+fi
+row yes "openshare: session-state finds mrb3 from a shallow copy" "$_SH_SS"
+row yes "openshare: exporter finds mrb3 from a shallow copy"      "$_SH_EX"
+rm -rf "$_SHALLOW_DIR"
 flush_rows "openshare: the exporter keeps the v2 contract and its degrade paths"
 # A failed export must leave the reason where the summary step reads it
 # (the silent-butchered-summary class, live-caught on the proxy run).
