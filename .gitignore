@@ -7,6 +7,7 @@
 __pycache__/
 __pycache__/
 custom_providers.json
+magic_context.config.jsonc
 tools/mention-worker/.wrangler/
 
 # Local fixture-battery cache (template snapshots; machine-local, never sync)

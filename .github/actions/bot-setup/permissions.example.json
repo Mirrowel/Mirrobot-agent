@@ -250,7 +250,9 @@
 			"/tmp/mirrobot/*": "deny",
 			"*/tmp/mirrobot*": "deny",
 			"/tmp/mirrobot-context/*": "deny",
-			"*/tmp/mirrobot-context*": "deny"
+			"*/tmp/mirrobot-context*": "deny",
+			"*/mc-store/*": "deny",
+			"*mc-store*": "deny"
 		},
 		"write": {
 			".github/workflows/*": "deny",
@@ -287,7 +289,9 @@
 			"/tmp/mirrobot/*": "deny",
 			"*/tmp/mirrobot*": "deny",
 			"/tmp/mirrobot-context/*": "deny",
-			"*/tmp/mirrobot-context*": "deny"
+			"*/tmp/mirrobot-context*": "deny",
+			"*/mc-store/*": "deny",
+			"*mc-store*": "deny"
 		},
 		"external_directory": "allow",
 		"webfetch": "deny",

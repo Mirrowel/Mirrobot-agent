@@ -73,7 +73,7 @@ gh secret set ACCOUNT_GH_TOKEN     -R <owner>/<repo>   # paste when prompted
 Get-Content config.min.json | gh secret set OPENCODE_CONFIG_JSON -R <owner>/<repo>   # PowerShell
 ```
 
-Every optional secret (the `SESSION_ARTIFACT_PUBKEY` artifact key, `OPENSHARE_CONFIG_JSON` for live sharing, `CONTENT_PACKS_PRIVATE` and `CONTENT_PACK_TOKEN` for private content packs, and the full identity rules (PAT scope requirements, why the `workflow` scope is forbidden)) is documented in [configuration.md](configuration.md#secrets).
+Every optional secret (the `SESSION_ARTIFACT_PUBKEY` artifact key, `SESSION_STATE_KEY` for resume, `OPENSHARE_CONFIG_JSON` for live sharing, `MAGIC_CONTEXT_CONFIG_JSON` for the optional context store, `CONTENT_PACKS_PRIVATE` and `CONTENT_PACK_TOKEN` for private content packs, and the full identity rules (PAT scope requirements, why the `workflow` scope is forbidden)) is documented in [configuration.md](configuration.md#secrets).
 
 ## Step 2b, optional: skills, plugins and tools (content packs)
 

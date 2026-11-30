@@ -276,6 +276,21 @@ Override for where the OpenShare plugin bundle **and** the passive snapshot tool
 
 Migrate to this rule when you install the platform on another repo: add that repo to the deny list (or deny `Owner/*` once), or mentions there will be handled twice — once by the local instance, once by guest mode.
 
+### `MAGIC_CONTEXT_ENABLED`
+**Default:** absent (= off, native compaction). **Type:** toggle.
+
+Set to `true` to arm Magic Context on the compliance lane. Requires `MAGIC_CONTEXT_PLUGIN` and the `MAGIC_CONTEXT_CONFIG_JSON` secret; with any of them missing the lane warns and runs native. When on, native compaction is disabled for that lane, the context store travels inside the sealed session archive, and an unusable carried store falls back to native for that turn.
+
+### `MAGIC_CONTEXT_PLUGIN`
+**Default:** absent. **Type:** npm coordinate.
+
+The pinned plugin, for example `@cortexkit/opencode-magic-context@0.49.93`. opencode installs it in its config directory at boot. Pin a version and update it deliberately with `MAGIC_CONTEXT_MAX_SCHEMA`.
+
+### `MAGIC_CONTEXT_MAX_SCHEMA`
+**Default:** `95`. **Type:** integer.
+
+The newest store schema the pinned plugin can open. A carried store with a newer schema is skipped, the carrier's Magic Context marker rows are stripped, and the lane runs native compaction for that turn.
+
 ## The label palette
 
 Not a variable. One committed file, `.github/labels.txt`, one line per label (`name|color|class|who|description`), is the whole label system's source: [Agent Bootstrap](workflows/agent-bootstrap.md) seeds GitHub labels from it, and before each session the workflow fetches the repository's live labels and renders exactly those into the prompt, so the agent applies only what exists and never creates a label. No file means labeling is off. The format, the classes and how to change it: [customization.md](customization.md#the-label-palette).
@@ -333,6 +348,44 @@ openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
 ```
 
 Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (90 days), then replacing it.
+
+### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
+The complete Magic Context config as one JSON object. The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret:
+
+```bash
+jq -c . magic_context.config.jsonc | gh secret set MAGIC_CONTEXT_CONFIG_JSON
+```
+
+It is staged as `~/.config/cortexkit/magic-context.jsonc` and deleted after boot. Compaction-only shape; keep project docs and memory off so a PR checkout cannot feed them:
+
+```jsonc
+{
+  "enabled": true,
+  "auto_update": false,
+  "compaction": { "enabled": true },
+  "system_prompt_injection": { "enabled": true },
+  "prompt_surface": { "default": "light" },
+  "historian": {
+    "disable": false,
+    "maxTokens": 8000,
+    "two_pass": false,
+    "opencode": { "model": "provider/cheap-model" }
+  },
+  "dreamer": { "disable": true, "inject_docs": false },
+  "memory": { "enabled": false, "auto_search": { "enabled": false }, "git_commit_indexing": { "enabled": false } },
+  "smart_notes": { "enabled": false, "retina_handoff": false },
+  "embedding": { "provider": "off" },
+  "rerank": { "provider": "off" },
+  "caveman_text_compression": { "enabled": false },
+  "temporal_awareness": false,
+  "commit_cluster_trigger": { "enabled": false },
+  "mural": { "enabled": false },
+  "keep_subagents": false,
+  "fail_closed_blocking": false
+}
+```
+
+`dreamer.inject_docs` must stay `false`: with it on, the project docs from the checked-out tree enter the prompt, and on a PR that tree is untrusted. The historian's model is the only model cost; a cheap provider model is expected.
 
 ### `OPENSHARE_CONFIG_JSON` (optional)
 Live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare): the complete OpenShare plugin config as one JSON object. `.github/plugins/openshare.ci.EXAMPLE.json` (committed) is the annotated template; the filled copy lives gitignored at `.github/plugins/openshare.ci.config.json` and is sealed into the secret:

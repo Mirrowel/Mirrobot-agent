@@ -3435,6 +3435,22 @@ None.'
   head -c 70000 /dev/zero | tr '\0' 'x' > "$T/big.md"
   big=$(GITHUB_REPOSITORY=Own/repo bash "$SCRIPT_DIR/post/run-compliance.sh" start 42 --repo Own/repo --request "$T/big.md" --dry-run 2>&1 || true)
   check "rules: an oversized request is refused" "1" "$(printf '%s' "$big" | grep -c '65535' || true)"
+
+  # Magic Context carriage and its auto-load guardrails.
+  check "mc: the exporter captures a consistent store" yes \
+    "$(grep -q 'VACUUM INTO' "$SCRIPT_DIR/export-session.py" && grep -q 'MC_ARCHIVE_LIMIT' "$SCRIPT_DIR/export-session.py" && echo yes || echo no)"
+  check "mc: the state restores the store before import" yes \
+    "$(grep -q '_restore_mc(archive' "$SCRIPT_DIR/session-state.py" && grep -q 'quick_check' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
+  check "mc: an unusable store strips marker rows for native" yes \
+    "$(grep -q '_strip_mc_sessions' "$SCRIPT_DIR/session-state.py" && grep -q 'providerID' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
+  check "mc: the lane stages it only when armed" yes \
+    "$(grep -q 'Stage Magic Context (optional)' "$W" && grep -q 'MAGIC_CONTEXT_ENABLED' "$W" && echo yes || echo no)"
+  check "mc: the lane falls back to native compaction" yes \
+    "$(grep -q 'running native compaction for this turn' "$W" && grep -q '"auto": true' "$W" && echo yes || echo no)"
+  check "mc: the project config is an auto-load surface" yes \
+    "$(grep -q 'PROTECTED=(.*\.cortexkit' "$SCRIPT_DIR/scrub-workspace.sh" && grep -q 'for d in .*\.cortexkit' "$SCRIPT_DIR/scrub-workspace.sh" && echo yes || echo no)"
+  check "mc: the cleanup deletes the Magic Context user config" yes \
+    "$(grep -q 'cortexkit/magic-context.jsonc' "$SCRIPT_DIR/opencode-cleanup.sh" && echo yes || echo no)"
 }
 if [ "$PARALLEL" = 1 ]; then
   ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then sec_48_compliance_rules; fi

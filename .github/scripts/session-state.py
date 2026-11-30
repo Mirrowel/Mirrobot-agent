@@ -22,11 +22,14 @@ Env: SESSION_STATE_KEY (repo secret), GITHUB_TOKEN or GH_TOKEN (artifact API).
 from __future__ import annotations
 
 import argparse
+import base64
+import copy
 import io
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -99,6 +102,92 @@ def _download(repo: str, artifact: dict, token: str) -> bytes:
             if name.endswith(".enc"):
                 return zf.read(name)
     raise RuntimeError("archive zip holds no .enc file")
+
+
+def _restore_mc(archive: dict, mc_dir: str, max_schema: str) -> str:
+    """Restore the Magic Context store before import; return a status line."""
+    mc = archive.get("mc") or {}
+    files = mc.get("files") or {}
+    if not files:
+        return "none"
+    if not mc_dir:
+        return "skipped (no MAGIC_CONTEXT_STORAGE_DIR)"
+    tmp = None
+    try:
+        limit = int(max_schema) if str(max_schema).strip().isdigit() else 0
+        if limit and int(mc.get("schema") or 0) > limit:
+            return f"skipped (schema {mc.get('schema')} > {limit})"
+        tmp = Path(tempfile.mkdtemp(prefix="mirrobot-mc-restore-"))
+        for name, b64 in files.items():
+            if name in ("context.db", "context.db-wal", "context.db-shm"):
+                (tmp / name).write_bytes(base64.b64decode(b64))
+        db = tmp / "context.db"
+        if not db.is_file():
+            raise RuntimeError("archive has no context.db")
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            if (conn.execute("PRAGMA quick_check").fetchone() or [""])[0] != "ok":
+                raise RuntimeError("integrity check failed")
+            schema = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+            try:
+                row = conn.execute("SELECT max(id) FROM schema_migrations").fetchone()
+                if row and row[0] is not None:
+                    schema = max(schema, int(row[0]))
+            except sqlite3.Error:
+                pass
+        finally:
+            conn.close()
+        if limit and schema > limit:
+            return f"skipped (schema {schema} > {limit})"
+        target = Path(mc_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(target, 0o700)
+        except OSError:
+            pass
+        for name in ("context.db", "context.db-wal", "context.db-shm"):
+            src = tmp / name
+            dst = target / name
+            if src.is_file():
+                shutil.copyfile(src, dst)
+                try:
+                    os.chmod(dst, 0o600)
+                except OSError:
+                    pass
+            elif name != "context.db":
+                dst.unlink(missing_ok=True)
+        return f"restored (schema {schema}, {mc.get('size', '?')} bytes)"
+    except Exception as exc:  # noqa: BLE001 - fall back, never fail the run
+        return f"skipped ({type(exc).__name__}: {exc})"
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _strip_mc_sessions(archive: dict) -> tuple[dict, int]:
+    """Drop Magic Context marker rows for a native run (never mutate the archive)."""
+    out = copy.deepcopy(archive)
+    removed = 0
+    for export in (out.get("sessions") or {}).values():
+        kept = []
+        for message in export.get("messages") or []:
+            info = message.get("info") or {}
+            provider = str(info.get("providerID") or "").lower()
+            model = str(info.get("modelID") or "").lower()
+            if provider == "magic-context" or model == "magic-context":
+                removed += 1
+                continue
+            parts = message.get("parts") or []
+            kept_parts = []
+            for part in parts:
+                if str(part.get("type") or "").lower() == "compaction":
+                    removed += 1
+                    continue
+                kept_parts.append(part)
+            message["parts"] = kept_parts
+            kept.append(message)
+        export["messages"] = kept
+    return out, removed
 
 
 def _root_session(archive: dict) -> str:
@@ -202,6 +291,11 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             if meta.get("thread") and _slug(str(meta.get("thread"))) != _slug(args.thread):
                 print(f"state: skip {name} (thread mismatch)")
                 continue
+            mc_note = _restore_mc(archive, args.mc_dir, args.mc_max_schema)
+            print(f"mc: {mc_note}")
+            if (archive.get("mc") or {}).get("files") and not mc_note.startswith("restored"):
+                archive, stripped = _strip_mc_sessions(archive)
+                print(f"mc: stripped {stripped} marker row(s); native compaction for this turn")
             try:
                 root = _import(archive, opencode, workdir)
             except Exception as exc:  # noqa: BLE001
@@ -228,6 +322,10 @@ def main(argv: list[str]) -> int:
     fetch.add_argument("--out", default="")
     fetch.add_argument("--opencode", default="")
     fetch.add_argument("--state-key", default="")
+    fetch.add_argument("--mc-dir", default=os.environ.get("MAGIC_CONTEXT_STORAGE_DIR", ""),
+                       help="Magic Context storage dir to restore into")
+    fetch.add_argument("--mc-max-schema", default=os.environ.get("MAGIC_CONTEXT_MAX_SCHEMA", ""),
+                       help="refuse a carried schema newer than this (native fallback)")
     fetch.add_argument("--token", default="")
     fetch.add_argument("--from-file", default="", help="local archive instead of the API (tests)")
     args = ap.parse_args(argv[1:])

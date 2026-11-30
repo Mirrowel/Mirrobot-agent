@@ -25,6 +25,8 @@ Decrypt with decrypt_share_link.py (MRB3; MRB2/MRB1 legacy still read).
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import io
 import json
 import os
@@ -380,6 +382,115 @@ def _prepare_exports(exports: dict[str, dict]) -> dict[str, dict]:
     return exports
 
 
+MC_ARCHIVE_LIMIT = int(os.environ.get("MAGIC_CONTEXT_ARCHIVE_LIMIT_BYTES", str(50 * 1024 * 1024)))
+
+
+def _mc_capture(mc_dir: str | None, sid: str) -> dict | None:
+    """A consistent copy of the Magic Context store for the session archive.
+
+    Returns None when MC never ran. A present-but-unusable store returns a
+    dict with `present: false` and a reason, so the operator meta records why
+    the next run falls back to native; it never carries a partial database.
+    """
+    raw = (mc_dir or os.environ.get("MAGIC_CONTEXT_STORAGE_DIR") or "").strip()
+    if not raw:
+        return None
+    source = Path(raw) / "context.db"
+    if not source.is_file():
+        return None
+    meta: dict = {"present": False}
+    try:
+        meta["source_size"] = source.stat().st_size
+        if meta["source_size"] > MC_ARCHIVE_LIMIT:
+            meta["reason"] = f"oversize ({meta['source_size']} bytes > {MC_ARCHIVE_LIMIT})"
+            return meta
+        tmp = Path(tempfile.mkdtemp(prefix="mirrobot-mc-"))
+        copy = tmp / "context.db"
+        files: dict[str, str] = {}
+        used_vacuum = True
+        try:
+            conn = sqlite3.connect(str(source))
+            try:
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("VACUUM INTO ?", (str(copy),))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            used_vacuum = False
+            for name in ("context.db", "context.db-wal", "context.db-shm"):
+                p = Path(raw) / name
+                if p.is_file():
+                    files[name] = base64.b64encode(p.read_bytes()).decode("ascii")
+        if used_vacuum and not copy.is_file():
+            meta["reason"] = "copy failed"
+            return meta
+        check = copy if used_vacuum else None
+        if check is not None:
+            c = sqlite3.connect(f"file:{check}?mode=ro", uri=True)
+            try:
+                if (c.execute("PRAGMA quick_check").fetchone() or [""])[0] != "ok":
+                    meta["reason"] = "integrity check failed"
+                    return meta
+                schema = int(c.execute("PRAGMA user_version").fetchone()[0] or 0)
+                try:
+                    row = c.execute("SELECT max(id) FROM schema_migrations").fetchone()
+                    if row and row[0] is not None:
+                        schema = max(schema, int(row[0]))
+                except sqlite3.Error:
+                    pass
+                store_uuid = ""
+                try:
+                    row = c.execute(
+                        "SELECT value FROM context_store_meta WHERE key='store_uuid'"
+                    ).fetchone()
+                    if row:
+                        store_uuid = str(row[0] or "")
+                except sqlite3.Error:
+                    pass
+                settle: dict = {}
+                try:
+                    row = c.execute(
+                        "SELECT compartment_in_progress, wrapup_in_progress_state, "
+                        "pending_compaction_marker_state FROM session_meta WHERE session_id=?",
+                        (sid,),
+                    ).fetchone()
+                    if row:
+                        settle = {
+                            "compartment_in_progress": bool(row[0]),
+                            "wrapup_in_progress": row[1] or None,
+                            "pending_marker": bool(row[2]),
+                        }
+                except sqlite3.Error:
+                    pass
+            finally:
+                c.close()
+            data = check.read_bytes()
+            files["context.db"] = base64.b64encode(data).decode("ascii")
+        else:
+            if "context.db" not in files:
+                meta["reason"] = "copy failed"
+                return meta
+            data = base64.b64decode(files["context.db"])
+            schema = 0
+            settle = {}
+        meta.update({
+            "present": True,
+            "schema": schema,
+            "store_uuid": store_uuid if used_vacuum else "",
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "copy": "vacuum" if used_vacuum else "wal-set",
+            "settle": settle,
+        })
+        return {"files": files, **meta}
+    except Exception as exc:  # noqa: BLE001 - the export must not fail the run
+        meta["reason"] = f"{type(exc).__name__}: {exc}"
+        return meta
+    finally:
+        if 'tmp' in locals():
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main(argv: list[str]) -> int:
     # A previous attempt in the same job must not leave a stale failure note.
     try:
@@ -397,6 +508,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--session-id", default=None,
                     help="export this session (default: newest ROOT in the db — correct for the "
                          "single-run runner db; use explicitly on dev machines)")
+    ap.add_argument("--mc-dir", default=None,
+                    help="Magic Context storage dir (default: MAGIC_CONTEXT_STORAGE_DIR)")
     ap.add_argument("--plain", action="store_true",
                     help="debug: also write the unencrypted payload JSON")
     ap.add_argument("--lane", default=os.environ.get("MIRROBOT_LANE", ""),
@@ -534,6 +647,18 @@ def main(argv: list[str]) -> int:
         snapshot_art.write_bytes(snapshot_blob)
         print(f"snapshot artifact: {snapshot_art} ({snapshot_art.stat().st_size} bytes)")
 
+    mc = _mc_capture(args.mc_dir, sid)
+    if mc is not None:
+        if mc.get("present"):
+            print(f"magic context: archived schema={mc.get('schema')} size={mc.get('size')} "
+                  f"copy={mc.get('copy')}")
+        else:
+            warnings.append(f"magic context not archived: {mc.get('reason')}")
+            print(f"::warning::magic context not archived: {mc.get('reason')}")
+    mc_summary = None
+    if mc is not None:
+        mc_summary = {k: v for k, v in mc.items() if k != "files"}
+
     archive = {
         "format": "mirrobot-archive",
         "v": 3,
@@ -552,9 +677,11 @@ def main(argv: list[str]) -> int:
             "snapshot_artifact": snapshot_art_name,
             "snapshot_note": snapshot_note,
             "live": live,
+            "mc": mc_summary,
         },
         "skills": {"loaded": loaded, "required": required},
         "sessions": exports,
+        "mc": mc,
     }
     payload = json.dumps(archive, ensure_ascii=False).encode("utf-8")
     blob = mrb3.seal(payload, pub, state_key or None, openssl_path)
@@ -580,6 +707,7 @@ def main(argv: list[str]) -> int:
         "opencode_version": opencode_version,
         "key_id": mrb3.state_key_id(state_key) if state_key else "",
         "live": live,
+        "mc": mc_summary,
     }, ensure_ascii=False).encode("utf-8")
     meta_blob = mrb3.wire(mrb3.seal(meta_payload, pub, None, openssl_path))
 
@@ -609,6 +737,14 @@ def main(argv: list[str]) -> int:
         f"context: {live_desc}, snapshot={snapshot_src or 'none'}",
         f"skills loaded: {', '.join(loaded) if loaded else 'none'}",
     ]
+    if mc_summary is not None:
+        if mc_summary.get("present"):
+            meta_lines.append(
+                f"magic context: schema {mc_summary.get('schema')} "
+                f"size {mc_summary.get('size')} copy {mc_summary.get('copy')}"
+            )
+        else:
+            meta_lines.append(f"magic context: not archived ({mc_summary.get('reason')})")
     if snapshot_note:
         meta_lines.append(f"note: {snapshot_note}")
     meta_lines += [f"WARNING: {w}" for w in warnings]
