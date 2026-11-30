@@ -872,14 +872,15 @@ jobs:
           mkdir -p /tmp/mirrobot /tmp/mirrobot-context
           SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --system "$MODE" > /tmp/so.tpl
           SKILLS_INSTALL=0 SKILLS_ENVSUBST="$VARS" bash /tmp/assemble-prompt.sh --user "$MODE" > /tmp/turn.tpl
-          # Placeholder audit at the TEMPLATE level: render every listed
-          # placeholder empty, so anything left over is a name the renderer
-          # does not know. Doing it on the final files would trip on literal
-          # ${...} inside rule documents, PR bodies and thread context, which
-          # are data, not prompt text.
+          # Placeholder audit at the TEMPLATE level with a cleared environment:
+          # every listed placeholder expands to empty, so anything left is a
+          # name the renderer does not know. Rendering with real values first
+          # would trip on literal ${...} carried by rule documents, PR bodies
+          # or thread context, which are data, not prompt text.
           for f in /tmp/so.tpl /tmp/turn.tpl; do
-            if envsubst "$VARS" < "$f" | grep -qE '\$\{[A-Za-z_][A-Za-z0-9_]*\}'; then
-              echo "::error::unresolved placeholder in $f"
+            left=$(env -i PATH="$PATH" envsubst "$VARS" < "$f" | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' | sort -u | tr '\n' ' ')
+            if [ -n "$left" ]; then
+              echo "::error::unresolved placeholder in $f: $left"
               exit 1
             fi
           done
