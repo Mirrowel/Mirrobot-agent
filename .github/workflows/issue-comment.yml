@@ -364,8 +364,8 @@ jobs:
             kill "$ANNOUNCER" 2>/dev/null || true
             bash /tmp/opencode-cleanup.sh now
 
-      # Large thread data is consumed into the prompt stream above; leaving it
-      # in the environment prints it in every later step's env block.
+      # Clear large prompt context (env hygiene): the data is in the prompt
+      # stream now, and every later step would print it in its env block.
       - name: Clear large prompt context from the environment
         if: always()
         run: |

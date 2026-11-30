@@ -1248,7 +1248,7 @@ for wf in pr-review bot-reply bot-reply-guest compliance-check issue-comment; do
   row yes "lifecycle: $wf cleanup runs always()"      "$(grep -A5 'Post-run cleanup and usage stats' "$WFF" | grep -q 'if: always()' && echo yes || echo no)"
   # Prompt context is prompt data, not environment data: leaving it exported
   # prints it in every later step's env block.
-  row yes "noise: $wf clears large prompt context"     "$(grep -q 'Clear large prompt context from the environment' "$WFF" && echo yes || echo no)"
+  row yes "noise: $wf clears large prompt context"     "$(grep -q 'Clear large prompt context (env hygiene)' "$WFF" && echo yes || echo no)"
   row yes "noise: $wf clears thread data"              "$(grep -A6 'Clear large prompt context' "$WFF" | grep -qE 'THREAD_CONTEXT|ISSUE_CONTEXT' && echo yes || echo no)"
   row yes "noise: $wf clears before post-run"          "$(awk '/Clear large prompt context/{c=NR} /Post-run cleanup and usage stats/{p=NR; exit} END{exit !(c && p && c < p)}' "$WFF" && echo yes || echo no)"
   # Bare stats only: --models would EXPOSE model names; --days is pointless
