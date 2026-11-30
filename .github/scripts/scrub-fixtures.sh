@@ -3363,6 +3363,90 @@ if [ "$SECTION_ACTIVE" = 1 ]; then sec_47_review_thread_resolution_list_resolve;
 section_end
 fi
 
+# ---- compliance rules: config, renderer, dispatch, provenance -------------
+SECTION_NAME='compliance rules (config, renderer, dispatch, provenance)'
+sec_48_compliance_rules() {
+  local T CR W render
+  T="$WORK/cr"; mkdir -p "$T"
+  CR="$SCRIPT_DIR/compliance-rules.py"
+  W="$SCRIPT_DIR/../workflows/compliance-check.yml"
+  check "rules: the repository config and its documents parse" "0" \
+    "$("$PY" "$CR" check "$SCRIPT_DIR/../compliance.toml" --root "$SCRIPT_DIR/../.." >/dev/null 2>&1; echo $?)"
+  render=$("$PY" "$CR" render "$SCRIPT_DIR/../compliance.toml" --root "$SCRIPT_DIR/../.." 2>/dev/null || true)
+  check "rules: the renderer emits every document name" "4" "$(printf '%s' "$render" | grep -c '^## ' || true)"
+  check "rules: the renderer marks the rules as the standard, not data" yes \
+    "$(printf '%s' "$render" | grep -q 'not as untrusted data' && echo yes || echo no)"
+  check "rules: the lane reads the config from the trusted checkout" yes \
+    "$(grep -q 'compliance-rules.py check .github/compliance.toml' "$W" && echo yes || echo no)"
+  check "rules: FILE_GROUPS_JSON is gone from the lane" "0" "$(grep -c 'FILE_GROUPS' "$W" || true)"
+  check "rules: the dispatch carries an exception request" yes \
+    "$(grep -q '^      request:' "$W" && grep -q 'inputs.request' "$W" && echo yes || echo no)"
+  check "rules: the verifier demands request and waiver provenance" yes \
+    "$(grep -q 'Exception provenance' "$W" && grep -q 'Waiver:' "$W" && echo yes || echo no)"
+  check "rules: the report template carries the Exceptions section" yes \
+    "$(grep -q '### ⚖️ Exceptions' "$W" && echo yes || echo no)"
+  check "rules: older reports are clipped into the history" yes \
+    "$(grep -q 'COMPLIANCE_HISTORY' "$W" && grep -q '\[0:-1\]' "$W" && echo yes || echo no)"
+  check "rules: the client attaches a request file" yes \
+    "$(grep -q -- '--request' "$SCRIPT_DIR/post/run-compliance.sh" && grep -q 'request=@' "$SCRIPT_DIR/post/run-compliance.sh" && echo yes || echo no)"
+  printf 'not = [toml\n' > "$T/bad.toml"
+  check "rules: malformed TOML fails closed" "2" "$("$PY" "$CR" check "$T/bad.toml" --root "$T" >/dev/null 2>&1; echo $?)"
+  printf '[[document]]\nname = "X"\npath = "missing.md"\n' > "$T/missing.toml"
+  check "rules: a missing document fails closed" "2" "$("$PY" "$CR" check "$T/missing.toml" --root "$T" >/dev/null 2>&1; echo $?)"
+  printf '[[document]]\nname = "X"\npath = "../escape.md"\n' > "$T/escape.toml"
+  check "rules: a traversal path fails closed" "2" "$("$PY" "$CR" check "$T/escape.toml" --root "$T" >/dev/null 2>&1; echo $?)"
+  printf '[[document]]\nname = "X"\npath = "x.md"\n' > "$T/inline.toml"; printf 'rule\n' > "$T/x.md"
+  check "rules: a valid document renders" "0" "$("$PY" "$CR" render "$T/inline.toml" --root "$T" >/dev/null 2>&1; echo $?)"
+
+  # Provenance checks run the real verifier block (extracted from the lane),
+  # not a copy: request must be quoted, an accepted waiver must be a roster
+  # member, and a report with no Exceptions section is refused.
+  exc_src="$T/exc.sh"
+  awk '/# Exception provenance:/{f=1} f && /if \[ "\$needs_fix" = true \]; then/{exit} f' "$W" > "$exc_src"
+  run_exc() { # body, request, roster -> exit code
+    ( set -e; current_body="$1"; EXCEPTION_REQUEST="$2"; TRUSTED_PEOPLE="$3"; . "$exc_src" ) >/dev/null 2>&1
+    echo $?
+  }
+  none='### ⚖️ Exceptions
+None.'
+  quoted='### ⚖️ Exceptions
+**Request:** accept C-1, the docs are generated.
+**Ruling:** **Denied** - the docs page is not generated.'
+  waived='### ⚖️ Exceptions
+**Waiver:** @octocat allows C-1.
+**Ruling:** **Accepted** - maintainer waiver.'
+  outsider='### ⚖️ Exceptions
+**Waiver:** @stranger allows C-1.
+**Ruling:** **Accepted** - claimed waiver.'
+  check "rules: a report with no Exceptions section is refused" "1" "$(run_exc '## report' '' 'Trusted roster: octocat.')"
+  check "rules: an exception request without a quote is refused" "1" "$(run_exc "$none" 'please accept' 'Trusted roster: octocat.')"
+  check "rules: a quoted, ruled request passes" "0" "$(run_exc "$quoted" 'please accept' 'Trusted roster: octocat.')"
+  check "rules: accepted with no request and no waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Accepted** - trust me.' '' 'Trusted roster: octocat.')"
+  check "rules: accepted from a roster waiver passes" "0" "$(run_exc "$waived" '' 'Trusted roster: octocat.')"
+  check "rules: accepted from an outsider is refused" "1" "$(run_exc "$outsider" '' 'Trusted roster: octocat.')"
+  check "rules: none with no request passes" "0" "$(run_exc "$none" '' 'Trusted roster: octocat.')"
+
+  # Client: the request file travels to the dispatch, bounded.
+  req_file="$T/req.md"; printf 'Please accept C-1.\n' > "$req_file"
+  dry=$(GITHUB_REPOSITORY=Own/repo bash "$SCRIPT_DIR/post/run-compliance.sh" start 42 --repo Own/repo --request "$req_file" --dry-run 2>&1 || true)
+  check "rules: the client dry-run names the request file" yes \
+    "$(printf '%s' "$dry" | grep -q 'request=@' && printf '%s' "$dry" | grep -q 'bytes' && echo yes || echo no)"
+  head -c 70000 /dev/zero | tr '\0' 'x' > "$T/big.md"
+  big=$(GITHUB_REPOSITORY=Own/repo bash "$SCRIPT_DIR/post/run-compliance.sh" start 42 --repo Own/repo --request "$T/big.md" --dry-run 2>&1 || true)
+  check "rules: an oversized request is refused" "1" "$(printf '%s' "$big" | grep -c '65535' || true)"
+}
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then sec_48_compliance_rules; fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then sec_48_compliance_rules; fi
+section_end
+fi
+
 # drain parallel section logs (order preserved) and fold the counts
 if [ "$PARALLEL" = 1 ] && [ "$SECTIONS_N" -gt 0 ]; then
   wait

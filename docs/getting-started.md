@@ -113,7 +113,7 @@ If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or
 
 | Yours to edit | Where | Notes |
 |---|---|---|
-| Compliance watch-list | `FILE_GROUPS_JSON` in `compliance-check.yml` | Which file groups the final audit checks, this is repo-specific. See [customization.md](customization.md#the-compliance-watch-list) |
+| Compliance rule documents | `.github/compliance.toml` + `.github/compliance/*.md` | What the final audit checks, repo-specific. See [customization.md](customization.md#the-compliance-rule-documents) |
 | Agent behavior / personality / rules | `.github/prompts/parts/*.md` | All prompt prose lives here. See [customization.md](customization.md#prompts) |
 | Permission profile | inside your `OPENCODE_CONFIG_JSON` secret | What the agent may execute. Template in `permissions.example.json` |
 | Models per agent | `AGENT_MODELS_JSON` variable | [configuration.md](configuration.md#variables) |

@@ -37,7 +37,8 @@ The rule of thumb: **always** needed in that lane goes in the parts; **sometimes
 |---|---|
 | Review judgment, thresholds, verdict wording | `parts/mission-review.md` + the `protocol-*` parts |
 | The agent's personality in conversations | `parts/mission-agent.md`, `parts/communication.md` |
-| Compliance checklist scope (beyond FILE_GROUPS) | `parts/mission-compliance.md` |
+| Compliance audit procedure | `parts/mission-compliance.md` |
+| Compliance rule documents | `.github/compliance.toml` + `.github/compliance/*.md` |
 | Security posture / refusals | `parts/security-brief.md` (carefully, it's read first, every session) |
 | Severity ladder wording | `parts/severity.md` |
 | Grades, conclusions and how labels are applied | `skills/labels/body.md` (one body, delivered inline or as a skill) |
@@ -54,21 +55,20 @@ The rule of thumb: **always** needed in that lane goes in the parts; **sometimes
 - **Render any mode's full prompt yourself** (`bash .github/scripts/assemble-prompt.sh <mode>`) to read exactly what the agent will read. When the mode declares skills, the assembler installs them into `~/.config/opencode/skills`; set `SKILLS_DIR=/tmp/skills-preview` for a read-only look.
 - Envsubst variables are per-mode whitelists in the workflow (`VARS='...'`), a new `$SOMETHING` in a part or a skill needs the variable added to the mode's list (the assembler also renders skills with `SKILLS_ENVSUBST`), or it ships literally.
 
-## The compliance watch-list
+## The compliance rule documents
 
-`FILE_GROUPS_JSON` in `compliance-check.yml`'s env block, the platform's most repo-specific knob. Each group: a name, a **description of what the agent should verify**, and file globs:
+`.github/compliance.toml` is the audit standard: a list of documents, each with a name, a markdown file anywhere in the repository, and an optional `apply_to` list of globs. A document without a scope always applies; a document whose scope matches a changed file applies.
 
-```json
-[
-  {
-    "name": "Auth surface",
-    "description": "When auth code changes, verify docs/auth.md and the .env.example var table were updated together, and no new endpoint skips the middleware list.",
-    "files": ["src/auth/**", "middleware/auth*.py"]
-  }
-]
+```toml
+[[document]]
+name = "Auth surface"
+apply_to = ["src/auth/**", "middleware/auth*.py"]
+path = "docs/compliance/auth.md"
 ```
 
-The description is the actual instruction, write it like you'd brief a new maintainer. Globs are matched against the PR's changed files; each matching group becomes a checklist item in the audit.
+`docs/compliance/auth.md` holds the instructions in prose: what to verify when auth code changes, which companion files must move with it, what a good change looks like. Write it like a brief for a new maintainer. A short rule can use `instructions = """..."""` instead of `path`.
+
+The config and its documents are read from the default branch, never the PR, so a PR cannot rewrite the rules it is judged by; an edit to either is reported as a finding. There is no variable or env knob: edit the files and the next run uses them.
 
 ## The label palette
 
@@ -131,7 +131,7 @@ The platform is configurable **and** universal, but it is not zero-edit for ever
 | Surface | File(s) you edit | What adapts |
 |---|---|---|
 | **Language toolchain** | `permissions.example.json` → your `OPENCODE_CONFIG_JSON` | The `bash` denies. The stock profile already allows Python, Node, npm, npx and the usual build tools. Add denies for what your repository must never run, keeping the catch-all and the targeted denies intact. |
-| **Compliance watch-list** | `FILE_GROUPS_JSON` env in `compliance-check.yml` | Which file groups must stay mutually consistent (docs vs code vs config). |
+| **Compliance rule documents** | `.github/compliance.toml` + its markdown files | What the final audit checks and which changed files put each rule in scope. |
 | **Diff budgets** | `DIFF_MAX_BYTES` env in the diff-generating steps | How much diff the agent is fed. |
 | **Scrub trust branches** | `AUTOLOAD_BRANCHES` in `scrub-workspace.sh` | Which branches vouch for auto-load content, `main dev` by default; the taint anchor is main-only. |
 | **Maintained base branches** | `MAINTAINED_BASE_BRANCHES` env in `pr-review.yml` | Which PR targets count as "maintained" for trust-context wording. |

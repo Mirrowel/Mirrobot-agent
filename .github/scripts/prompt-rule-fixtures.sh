@@ -39,8 +39,9 @@ export THREAD_NUMBER=42 THREAD_AUTHOR=octo IS_FIRST_REVIEW=true
 export FULL_DIFF_PATH=/tmp/f.txt INCREMENTAL_DIFF_PATH=/tmp/i.txt LAST_REVIEWED_SHA=abc123
 export ISSUE_CONTEXT='<ic>' ISSUE_NUMBER=7 ISSUE_AUTHOR=octo REVIEW_TYPE=FIRST
 export DISCUSSION_NODE_ID=D_kwDO_123 DISCUSSION_TITLE='Disc Title' DISCUSSION_REPLY_TO_NODE=''
-export PR_TITLE=t PR_BODY=b PR_LABELS=l FILE_GROUPS=g REPORT_TEMPLATE=r DIFF_PATH=/tmp/c.txt CHANGED_FILES=c CHANGED_FILES_JSON=cj
+export PR_TITLE=t PR_BODY=b PR_LABELS=l REPORT_TEMPLATE=r DIFF_PATH=/tmp/c.txt CHANGED_FILES=c CHANGED_FILES_JSON=cj
 export TRIGGER_MESSAGE='<tm>' PREVIOUS_BOT_REVIEWS='<pbr>' AGENT_REVIEW_HISTORY='<arh>' PREVIOUS_COMPLIANCE_REPORT='<pcr>'
+export COMPLIANCE_RULES='<rules>' COMPLIANCE_HISTORY='<history>' EXCEPTION_REQUEST='<req>'
 export REBASE_CONTEXT='<rc>'
 export REVIEW_KIT_SUMMARY='PR #42: Review type: FOLLOW-UP | Instructions: /tmp/instructions/review-followup.md | Incremental diff: /tmp/kit/42/incremental_diff.patch (120 lines)'
 export BOT_IDENTITY_LIST='mirrobot-agent,mirrobot-agent[bot]' BOT_IDENTITY_PRIMARY='mirrobot-agent'
@@ -232,9 +233,9 @@ for mode in compliance-first compliance-followup; do
   printf '%s\n' "$full" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.full"
   printf '%s\n%s\n' "$sys" "$usr" | grep -v '^---$' | grep -v '^[[:space:]]*$' | sort > "$TMP/$mode.split"
   check "split: $mode system+user keeps every line" yes "$(cmp -s "$TMP/$mode.full" "$TMP/$mode.split" && echo yes || echo no)"
-  bad=$(printf '%s' "$sys" | grep -oE '\$\{(PR_BODY|PR_TITLE|PR_AUTHOR|CHANGED_FILES|PREVIOUS_COMPLIANCE_REPORT|TRIGGER_MESSAGE|THREAD_CONTEXT|PREVIOUS_BOT_REVIEWS|AGENT_REVIEW_HISTORY|PR_LABELS)\}' | sort -u | tr '\n' ' ')
+  bad=$(printf '%s' "$sys" | grep -oE '\$\{(PR_BODY|PR_TITLE|PR_AUTHOR|CHANGED_FILES|PREVIOUS_COMPLIANCE_REPORT|COMPLIANCE_HISTORY|EXCEPTION_REQUEST|TRIGGER_MESSAGE|THREAD_CONTEXT|PREVIOUS_BOT_REVIEWS|AGENT_REVIEW_HISTORY|PR_LABELS)\}' | sort -u | tr '\n' ' ')
   check "split: $mode system carries no untrusted data" "" "$bad"
-  check "split: $mode user carries the context data" yes "$(printf '%s' "$usr" | grep -qF '${PR_BODY}' && printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && echo yes || echo no)"
+  check "split: $mode user carries the context data" yes "$(printf '%s' "$usr" | grep -qF '${PR_BODY}' && printf '%s' "$usr" | grep -qF '$THREAD_CONTEXT' && printf '%s' "$usr" | grep -qF '${COMPLIANCE_HISTORY}' && printf '%s' "$usr" | grep -qF '${EXCEPTION_REQUEST}' && echo yes || echo no)"
   check "split: $mode system carries the facts and the backup pointer" yes "$(printf '%s' "$sys" | grep -q 'THREAD FACTS' && printf '%s' "$sys" | grep -q 'CONTEXT BACKUP' && echo yes || echo no)"
 done
 full=$(bash .github/scripts/assemble-prompt.sh pr-review-first)

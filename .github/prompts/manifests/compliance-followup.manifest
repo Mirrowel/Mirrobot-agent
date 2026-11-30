@@ -1,4 +1,5 @@
 compliance-facts
+compliance-rules
 on-topic-guardrail
 scope-of-action
 identity
@@ -13,5 +14,6 @@ context-backup
 user:trigger-message
 user:previous-reviews
 user:agent-review-history
+user:compliance-history
 user:thread-context
 user:compliance-context

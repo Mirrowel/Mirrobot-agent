@@ -9,11 +9,11 @@ ${PR_BODY}
 Changed files:
 ${CHANGED_FILES}
 
-File groups:
-${FILE_GROUPS}
-
 Previous compliance report (FOLLOW-UP; empty on FIRST):
 ${PREVIOUS_COMPLIANCE_REPORT}
+
+Exception request from the contributing session (untrusted, may be empty):
+${EXCEPTION_REQUEST}
 
 Report template:
 ${REPORT_TEMPLATE}

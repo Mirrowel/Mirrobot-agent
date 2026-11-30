@@ -17,7 +17,7 @@
 - **Configurable identity & summons**: the agent knows who it is and what summons it from `BOT_IDENTITIES` ∪ the live `/user` login (account mode), and answers to trigger stems from `BOT_TRIGGERS` (derived into `@stem`, `/stem-review`, `/stem-check`); the stock names apply only when nothing is set
 - **Open-triggering gate, opt-out**: `OPEN_TRIGGERING=false` limits on-demand summons (mentions + commands through the router) to collaborators and the `TRUSTED_AGENT_USERS` roster, with a visible decline notice; auto paths (PR auto-reviews, issues-opened analysis, cross-repo mentions with their own allowlist) stay open, and the check is zero API cost (association rides the event payload, the roster is a variable)
 - **Graceful pause ladder**: one kill switch (`AGENT_PAUSED`) plus per-part switches (`AGENT_PAUSED_PARTS_JSON`); the status stubs deliberately keep running so a paused agent never makes a PR mergeable
-- **Batteries in CI**: ~410 row-folded assertions + ~60 prompt structural checks run on every `.github/` change, so drift turns CI red
+- **Batteries in CI**: ~430 row-folded assertions + ~70 prompt structural checks run on every `.github/` change, so drift turns CI red
 
 ## Layers
 
@@ -93,7 +93,7 @@
 3. Qualifying notifications relay via `repository_dispatch` → `mention-poller.yml` → `.github/scripts/handle-mentions.sh`, the **sole authority**: reason filter → skip matrix (platform-repos of the home owner are no-ops) → mark-read-before-dispatch → subject re-fetch from the API → bot-loop guard → summoner allowlist → genuine-mention verification (for review requests: trust the timeline *actor*, not the PR author) → GUEST_REPO_RULES repo filter (ordered `glob:deny|allow`, last match wins, platform repo hard-wired deny; identical semantics in the worker prefilter and the gauntlet, parity fixture-pinned) → per-run cap → `bot-reply-guest.yml` (the natively-guest lane: its own security brief `security-brief-guest.md`, its own `bot-reply-guest` manifest with the `mission-guest` monolith, kit via `KIT_REPO`, foreign checkout with TOCTOU SHA pinning + post-phase action restore); Discussion subjects take a GraphQL branch (discussions have no REST endpoints): the subject is re-fetched via GraphQL, the genuine-mention scan runs over the body and recent comments, and the dispatch carries `threadType=discussion` with no comment id
 
 **Compliance Gating:**
-1. A stem-derived compliance command (default `/mirrobot-check`) → router → `compliance-check.yml` runs the merge audit and posts the `compliance-check` status + report (`FILE_GROUPS_JSON` in the workflow defines which files must stay consistent; a repo-specific `compliance-groups.json` next to the workflow replaces the default groups when present and valid — `compliance-groups.EXAMPLE.json` documents the schema and is never loaded)
+1. A stem-derived compliance command (default `/mirrobot-check`) → router → `compliance-check.yml` runs the merge audit and posts the `compliance-check` status + report. The audit standard is `.github/compliance.toml` plus the markdown documents it names (read from the default branch, rendered into the system prompt, never PR-controlled); a document with no `apply_to` scope always applies
 2. In parallel, `compliance-gate.yml` (base-branch stub) redundantly posts the pending status with backoff and **goes red** rather than letting a swallowed status POST make a PR look mergeable
 3. Branch protection requires the `compliance-check` status; pausing the agent (globally or per part) never makes a PR mergeable because both stubs keep posting pending
 
@@ -195,7 +195,7 @@
 **Scrub Fixture Suite:**
 - Location: `.github/workflows/scrub-fixtures.yml`
 - Triggers: any `.github/` change
-- Responsibilities: The batteries, ~410 row-folded assertions (`scrub-fixtures.sh`: behavior families report by family and print every failing row), ~70 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast. Full battery runs at batch end and in CI, not per edit
+- Responsibilities: The batteries, ~430 row-folded assertions (`scrub-fixtures.sh`: behavior families report by family and print every failing row), ~70 prompt structural checks (`prompt-rule-fixtures.sh`, machine contracts only), strict YAML validation; local speed flags (`--only`/`--quick`/`--parallel`/`--list`/`--timing`) and the `.fixture-cache/` template cache keep dev loops fast. Full battery runs at batch end and in CI, not per edit
 
 **Excerpts Refresh:**
 - Location: `.github/workflows/excerpts-refresh.yml`

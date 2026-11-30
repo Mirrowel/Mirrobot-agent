@@ -342,7 +342,7 @@ bash .github/scripts/scrub-fixtures.sh                  # security fixtures gree
 - **[Getting started](docs/getting-started.md)**: the install guide in full detail (identity choice, secrets, branch protection, first hello)
 - **[Design](docs/design.md)**: the execution map, the life of a PR, the trust model, the update doctrine
 - **[Configuration](docs/configuration.md)**: every variable and secret, with examples and interaction rules
-- **[Customization](docs/customization.md)**: prompts, the compliance watch-list, permission profile, renaming the agent
+- **[Customization](docs/customization.md)**: prompts, the compliance rule documents, permission profile, renaming the agent
 - **[Security](docs/security.md)**: the threat model, defense by defense
 - **[Workflows](docs/workflows/)**: one page per workflow
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** / **[STRUCTURE.md](STRUCTURE.md)**: the code-state mirrors (layers, entry points, file inventory); the docs above carry the principles and guides

@@ -64,6 +64,10 @@ on:
         description: 'Id of the comment that requested the check (set by agent-router; empty for manual runs)'
         required: false
         type: string
+      request:
+        description: 'Optional exception argument from the contributing session. Multiline via gh workflow run -F request=@file; 65535-character cap. Empty = none.'
+        required: false
+        type: string
 
 jobs:
   compliance-check:
@@ -87,8 +91,8 @@ jobs:
     env:
       # ─── EDITABLE KNOBS ──────────────────────────────────────────────────
       # Everything a fork tunes in THIS file lives in this env block (the
-      # rest is machinery) - especially FILE_GROUPS_JSON below, the
-      # repo-specific compliance watch-list. Full reference:
+      # rest is machinery). The compliance rules are not here anymore:
+      # they live in .github/compliance.toml and its documents. Full reference:
       # docs/configuration.md and docs/workflows/compliance-check.md.
       # -----------------------------------------------------------------------
       # BASIC CONFIGURATION
@@ -151,44 +155,12 @@ jobs:
       ENABLE_REVIEWER_MENTIONS: 'false'
       
       # -----------------------------------------------------------------------
-      # FILE GROUPS CONFIGURATION
+      # COMPLIANCE RULES
       # -----------------------------------------------------------------------
-      # Define file groups that the AI should check for consistency.
-      # Each group has:
-      #   - name: Display name for the group
-      #   - description: What to verify when files in this group change
-      #   - files: List of file patterns (supports globs like docs/**/*.md)
-      #
-      # To add a new group, append to the JSON array below.
-      # The AI will check if changes to one file in a group require updates
-      # to other files in the same group (e.g., code + tests, manifest + lockfile)
-      FILE_GROUPS_JSON: |
-        [
-          {
-            "name": "Agent Platform",
-            "description": "When workflows or actions change, verify referenced scripts, prompts, and artifacts still exist and steps stay consistent with the assembly pipeline (parts, manifests, envsubst variables).",
-            "files": [
-              ".github/workflows/*.yml",
-              ".github/actions/**/*.yml"
-            ]
-          },
-          {
-            "name": "Prompts and Scripts",
-            "description": "When prompt parts or manifests change, verify manifest part references resolve, battery pins stay accurate, and scripts referenced by prompts still exist.",
-            "files": [
-              ".github/prompts/**",
-              ".github/scripts/**"
-            ]
-          },
-          {
-            "name": "Documentation",
-            "description": "Ensure README.md and the docs/ pages reflect changes to workflows, prompts, setup steps, and secrets configuration.",
-            "files": [
-              "README.md",
-              "docs/**/*.md"
-            ]
-          }
-        ]
+      # The audit standard lives in .github/compliance.toml and the markdown
+      # documents it names. They are read from the default branch (never the
+      # PR) and rendered into the system prompt. There is no env knob: edit
+      # the files, not this workflow.
 
     steps:
       # Kill-switch shape validation: job-level if-expressions cannot
@@ -332,26 +304,19 @@ jobs:
           persist-credentials: false  # no credentials in .git/config (public repo: anonymous fetches still work)
 
       # ---------------------------------------------------------------------
-      # FILE GROUPS OVERRIDE: a repo-specific compliance-groups.json placed
-      # next to this workflow (same directory) replaces the inline default
-      # above when present and valid. See compliance-groups.EXAMPLE.json.
-      # Read from the trusted base-branch checkout - never PR content.
-      - name: Resolve file groups (override file wins over inline default)
+      # COMPLIANCE RULES: rendered from the trusted default-branch checkout
+      # before any PR code is checked out. The rendered text goes into the
+      # system prompt; the file stays in /tmp so a PR cannot swap it.
+      - name: Render compliance rules
         if: github.event_name == 'workflow_dispatch'
         run: |
-          OG=".github/workflows/compliance-groups.json"
-          if [ -f "$OG" ]; then
-            if jq -e 'type == "array" and length > 0' "$OG" >/dev/null 2>&1; then
-              D="FGROUPS_$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-              { echo "FILE_GROUPS_JSON<<$D"; cat "$OG"; echo; echo "$D"; } >> "$GITHUB_ENV"
-              echo "file groups: override file ($OG, $(jq 'length' "$OG") group(s))"
-            else
-              echo "::warning::compliance-groups.json is not a non-empty JSON array - using the workflow default instead"
-              echo "file groups: override file INVALID, workflow default in effect"
-            fi
-          else
-            echo "file groups: workflow default (no override file)"
+          python3 .github/scripts/compliance-rules.py check .github/compliance.toml --root .
+          python3 .github/scripts/compliance-rules.py render .github/compliance.toml --root . > /tmp/compliance_rules.txt
+          if [ ! -s /tmp/compliance_rules.txt ]; then
+            echo "::error::compliance rule rendering produced an empty file."
+            exit 1
           fi
+          echo "compliance rules rendered: $(wc -c < /tmp/compliance_rules.txt) bytes"
 
       # Manual-dispatch requester identity (workflow_dispatch carries no
       # author_association): resolve the dispatch actor's real standing via
@@ -501,27 +466,50 @@ jobs:
             hidden_json='{"reviews":[],"comments":[]}'
             echo "::warning::Hidden-state fetch failed; a hidden report may be treated as the previous report this run."
           }
-          latest=$(gh api "/repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
-            --paginate | jq -r --argjson bots "$BOT_NAMES_JSON" --argjson hidden "$hidden_json" '
-              [.[] | .node_id as $nid | select(($hidden.comments | index($nid)) == null)]
-              | map(select(
-                ((.user.login // "" | ascii_downcase) as $u | $bots | index($u)) and
-                (.body | contains("<!-- compliance-check-id:"))
-              ))
-              | last
-              | if . == null then empty else . end
+          all_reports=$(gh api "/repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
+            --paginate | jq -c --argjson bots "$BOT_NAMES_JSON" --argjson hidden "$hidden_json" '
+              [.[]
+               | .node_id as $nid
+               | select(($hidden.comments | index($nid)) == null)
+               | select(
+                   ((.user.login // "" | ascii_downcase) as $u | $bots | index($u)) and
+                   (.body | contains("<!-- compliance-check-id:"))
+                 )
+               | {id, created_at, body: (.body // "")}]
+              | sort_by(.created_at)
             ')
-          if [ -z "$latest" ]; then
+          report_count=$(printf '%s' "$all_reports" | jq 'length')
+          if [ "$report_count" -eq 0 ]; then
             echo "REVIEW_TYPE=FIRST" >> "$GITHUB_ENV"
             echo "LAST_COMPLIANCE_SHA=" >> "$GITHUB_ENV"
             echo "EXCLUDE_COMMENT_IDS=" >> "$GITHUB_ENV"
             echo "PREVIOUS_COMPLIANCE_REPORT=(No previous compliance report - this is a FIRST compliance run.)" >> "$GITHUB_ENV"
+            echo "COMPLIANCE_HISTORY=(No older compliance reports.)" >> "$GITHUB_ENV"
             echo "::notice::No previous compliance report; FIRST run."
             exit 0
           fi
+          latest=$(printf '%s' "$all_reports" | jq -c 'last')
           latest_id=$(printf '%s' "$latest" | jq -r '.id')
           latest_sha=$(printf '%s' "$latest" | jq -r '.body | capture("<!-- compliance-check-id: [0-9]+-(?<sha>[a-f0-9]+) -->") | .sha' 2>/dev/null || echo "")
           latest_body=$(printf '%s' "$latest" | jq -r '.body')
+          # Older reports (up to three, newest first, clipped) keep findings
+          # and rulings consistent when the session state is unavailable.
+          older_ids=$(printf '%s' "$all_reports" | jq -r '.[0:-1] | .[-3:] | map(.id) | join(",")')
+          older_history=$(printf '%s' "$all_reports" | jq -r '
+            .[0:-1] | .[-3:] | reverse
+            | map(
+                (.body | capture("<!-- compliance-check-id: [0-9]+-(?<sha>[a-f0-9]+) -->")?.sha // "unknown") as $sha
+                | "### Report id \(.id) - commit \($sha) - \(.created_at)\n" + ((.body // "")[:3000])
+              )
+            | join("\n\n")
+          ')
+          [ -n "$older_history" ] || older_history="(No older compliance reports.)"
+          HISTORY_DELIMITER="GH_COMPLIANCE_HISTORY_$(openssl rand -hex 8)"
+          {
+            printf 'COMPLIANCE_HISTORY<<%s\n' "$HISTORY_DELIMITER"
+            printf '%s\n' "$older_history"
+            printf '%s\n' "$HISTORY_DELIMITER"
+          } >> "$GITHUB_ENV"
           # latest_body renders WHOLE into the prompt, deliberately: it is
           # this agent's own previous audit and the re-verification input
           # (every warning must be re-checked) - the one body-chars does not
@@ -529,8 +517,9 @@ jobs:
           # ceiling worst case).
           echo "REVIEW_TYPE=FOLLOW-UP" >> "$GITHUB_ENV"
           echo "LAST_COMPLIANCE_SHA=$latest_sha" >> "$GITHUB_ENV"
-          # Dedup: the elevated report must not also appear in thread context.
-          echo "EXCLUDE_COMMENT_IDS=$latest_id" >> "$GITHUB_ENV"
+          # Dedup: the elevated report and its history must not repeat in
+          # thread context.
+          echo "EXCLUDE_COMMENT_IDS=$latest_id${older_ids:+,$older_ids}" >> "$GITHUB_ENV"
           RPT_DELIMITER="GH_PREV_REPORT_$(openssl rand -hex 8)"
           {
             printf 'PREVIOUS_COMPLIANCE_REPORT<<%s\n' "$RPT_DELIMITER"
@@ -752,25 +741,6 @@ jobs:
       # ======================================================================
       # PHASE 4: PREPARE AI CONTEXT
       # ======================================================================
-      # Convert FILE_GROUPS_JSON to human-readable format for AI prompt
-      - name: Format File Groups for Prompt
-        if: github.event_name == 'workflow_dispatch'
-        id: file_groups
-        run: |
-          # Convert JSON config to human-readable format for the AI
-          echo "FILE GROUPS FOR COMPLIANCE CHECKING:" > /tmp/file_groups.txt
-          echo "" >> /tmp/file_groups.txt
-          
-          # Parse JSON and format for prompt
-          echo "$FILE_GROUPS_JSON" | jq -r '.[] |
-            "Group: \(.name)\n" +
-            "Description: \(.description)\n" +
-            "Files:\n" +
-            (.files | map("  - \(.)") | join("\n")) +
-            "\n"
-          ' >> /tmp/file_groups.txt
-          
-          echo "FILE_GROUPS_PATH=/tmp/file_groups.txt" >> $GITHUB_OUTPUT
 
       # Create template structure for the compliance report
       # AI will fill in the analysis sections
@@ -810,8 +780,13 @@ jobs:
 
           ---
 
-          ### 📁 File Groups Analyzed
-          [AI to complete: Fill in analysis for each affected group]
+          ### 📁 Rule Documents Analyzed
+          [AI to complete: one subsection per applicable rule document]
+
+          ---
+
+          ### ⚖️ Exceptions
+          [AI to complete: for each exception request or maintainer waiver write `**Request:** <quote>` or `**Waiver:** @login <comment/link>`, name the finding ids, then `**Ruling:** **Accepted**` or `**Ruling:** **Denied**` with the reason. Otherwise write "None."]
 
           ---
 
@@ -849,13 +824,14 @@ jobs:
           CHANGED_FILES_JSON: ${{ steps.pr_info.outputs.files_json }}
           PR_LABELS: ${{ steps.pr_info.outputs.labels_json }}
           PREVIOUS_COMPLIANCE_REPORT: ${{ env.PREVIOUS_COMPLIANCE_REPORT }}
+          COMPLIANCE_HISTORY: ${{ env.COMPLIANCE_HISTORY }}
+          EXCEPTION_REQUEST: ${{ inputs.request }}
           TRIGGER_MESSAGE: ${{ env.TRIGGER_MESSAGE }}
           THREAD_CONTEXT: ${{ env.THREAD_CONTEXT }}
           PREVIOUS_BOT_REVIEWS: ${{ env.PREVIOUS_BOT_REVIEWS }}
           AGENT_REVIEW_HISTORY: ${{ env.AGENT_REVIEW_HISTORY }}
           REVIEW_TYPE: ${{ env.REVIEW_TYPE }}
           INCREMENTAL_DIFF_PATH: ${{ steps.diff.outputs.incremental_diff_path }}
-          FILE_GROUPS: ${{ steps.file_groups.outputs.FILE_GROUPS_PATH }}
           REPORT_TEMPLATE: ${{ steps.template.outputs.TEMPLATE_PATH }}
           DIFF_PATH: ${{ steps.diff.outputs.diff_path }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -867,8 +843,13 @@ jobs:
         run: |
           set -eu
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
-          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${FILE_GROUPS} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
+          VARS='${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${PR_AUTHOR} ${PR_HEAD_SHA} ${CHANGED_FILES} ${CHANGED_FILES_JSON} ${PR_LABELS} ${PREVIOUS_COMPLIANCE_REPORT} ${COMPLIANCE_HISTORY} ${EXCEPTION_REQUEST} ${TRIGGER_MESSAGE} ${THREAD_CONTEXT} ${PREVIOUS_BOT_REVIEWS} ${AGENT_REVIEW_HISTORY} ${DIFF_PATH} ${INCREMENTAL_DIFF_PATH} ${COMPLIANCE_RULES} ${REPORT_TEMPLATE} ${GITHUB_REPOSITORY} ${BASE_BRANCH} ${REVIEW_TYPE} ${BOT_IDENTITY_LIST} ${BOT_IDENTITY_PRIMARY} ${THREAD_IDENTITY}'
           export THREAD_IDENTITY="PR #$PR_NUMBER \"$(printf '%s' "$PR_TITLE" | tr -d '\r\n')\" by @$PR_AUTHOR in $GITHUB_REPOSITORY, head $PR_HEAD_SHA."
+          if [ ! -s /tmp/compliance_rules.txt ]; then
+            echo "::error::compliance rules file missing; the audit standard cannot be rendered."
+            exit 1
+          fi
+          export COMPLIANCE_RULES="$(cat /tmp/compliance_rules.txt)"
           # Protocol split: the run-type manifest carries its own protocol part
           # (first = full audit, followup = incremental + re-verify), so
           # REVIEW_TYPE picks the manifest instead of being substituted.
@@ -1158,6 +1139,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+          EXCEPTION_REQUEST: ${{ inputs.request }}
+          TRUSTED_PEOPLE: ${{ env.TRUSTED_PEOPLE }}
         run: |
           set -e
 
@@ -1233,6 +1216,38 @@ jobs:
             else
               echo "::warning::compliance-check-id mismatch: posted ${posted_id} (wrong PR prefix or not a real commit - transcription error); intended ${PR_NUMBER}-${PR_HEAD_SHA}."
               needs_fix=true
+            fi
+          fi
+
+          # Exception provenance: a report may not grant itself an exception.
+          # A dispatched request must be quoted and ruled on; an accepted
+          # waiver must name a roster member. A casual comment is not a waiver.
+          exceptions_section=$(printf '%s' "$current_body" | awk '/^### .*Exceptions/{f=1;next} f&&/^### /{f=0} f')
+          if [ -z "$exceptions_section" ]; then
+            echo "::error::Compliance report has no Exceptions section (### ⚖️ Exceptions)."
+            exit 1
+          fi
+          if [ -n "${EXCEPTION_REQUEST:-}" ]; then
+            if ! printf '%s' "$exceptions_section" | grep -qF '**Request:**'; then
+              echo "::error::An exception request was dispatched but the report does not quote it with a **Request:** line."
+              exit 1
+            fi
+            if ! printf '%s' "$exceptions_section" | grep -qF '**Ruling:**'; then
+              echo "::error::An exception request was dispatched but the report has no **Ruling:** line."
+              exit 1
+            fi
+          fi
+          if printf '%s' "$exceptions_section" | grep -qiE '\*\*Accepted\*\*|Ruling:[[:space:]]*Accepted'; then
+            if [ -z "${EXCEPTION_REQUEST:-}" ]; then
+              waiver_author=$(printf '%s' "$exceptions_section" | grep -oE '\*\*Waiver:\*\*[[:space:]]*@[A-Za-z0-9-]+' | head -1 | sed 's/.*@//')
+              if [ -z "$waiver_author" ]; then
+                echo "::error::The report accepts an exception with no dispatched request and no **Waiver:** @login line. Provenance missing."
+                exit 1
+              fi
+              if ! printf '%s\n' "${TRUSTED_PEOPLE:-}" | grep -qiw -- "$waiver_author"; then
+                echo "::error::The quoted waiver author @${waiver_author} is not on the trusted roster."
+                exit 1
+              fi
             fi
           fi
 
