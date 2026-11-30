@@ -276,21 +276,6 @@ Override for where the OpenShare plugin bundle **and** the passive snapshot tool
 
 Migrate to this rule when you install the platform on another repo: add that repo to the deny list (or deny `Owner/*` once), or mentions there will be handled twice — once by the local instance, once by guest mode.
 
-### `MAGIC_CONTEXT_ENABLED`
-**Default:** absent (= off, native compaction). **Type:** toggle.
-
-Set to `true` to arm Magic Context on the compliance lane. Requires `MAGIC_CONTEXT_PLUGIN` and the `MAGIC_CONTEXT_CONFIG_JSON` secret; with any of them missing the lane warns and runs native. When on, native compaction is disabled for that lane, the context store travels inside the sealed session archive, and an unusable carried store falls back to native for that turn.
-
-### `MAGIC_CONTEXT_PLUGIN`
-**Default:** absent. **Type:** npm coordinate.
-
-The pinned plugin, for example `@cortexkit/opencode-magic-context@0.49.93`. opencode installs it in its config directory at boot. Pin a version and update it deliberately with `MAGIC_CONTEXT_MAX_SCHEMA`.
-
-### `MAGIC_CONTEXT_MAX_SCHEMA`
-**Default:** `95`. **Type:** integer.
-
-The newest store schema the pinned plugin can open. A carried store with a newer schema is skipped, the carrier's Magic Context marker rows are stripped, and the lane runs native compaction for that turn.
-
 ## The label palette
 
 Not a variable. One committed file, `.github/labels.txt`, one line per label (`name|color|class|who|description`), is the whole label system's source: [Agent Bootstrap](workflows/agent-bootstrap.md) seeds GitHub labels from it, and before each session the workflow fetches the repository's live labels and renders exactly those into the prompt, so the agent applies only what exists and never creates a label. No file means labeling is off. The format, the classes and how to change it: [customization.md](customization.md#the-label-palette).
@@ -350,13 +335,15 @@ openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
 Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (90 days), then replacing it.
 
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
-The complete Magic Context config as one JSON object. The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret:
+Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.
+
+The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret:
 
 ```bash
 jq -c . magic_context.config.jsonc | gh secret set MAGIC_CONTEXT_CONFIG_JSON
 ```
 
-It is staged as `~/.config/cortexkit/magic-context.jsonc` and deleted after boot. Compaction-only shape; keep project docs and memory off so a PR checkout cannot feed them:
+Compaction-only shape; keep project docs and memory off so a PR checkout cannot feed them. The historian model must be a provider/model available to `OPENCODE_CONFIG_JSON` (the `closedrouter` routes use the private content-pack plugin, same as the main model):
 
 ```jsonc
 {

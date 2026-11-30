@@ -104,7 +104,7 @@ def _download(repo: str, artifact: dict, token: str) -> bytes:
     raise RuntimeError("archive zip holds no .enc file")
 
 
-def _restore_mc(archive: dict, mc_dir: str, max_schema: str) -> str:
+def _restore_mc(archive: dict, mc_dir: str) -> str:
     """Restore the Magic Context store before import; return a status line."""
     mc = archive.get("mc") or {}
     files = mc.get("files") or {}
@@ -114,9 +114,6 @@ def _restore_mc(archive: dict, mc_dir: str, max_schema: str) -> str:
         return "skipped (no MAGIC_CONTEXT_STORAGE_DIR)"
     tmp = None
     try:
-        limit = int(max_schema) if str(max_schema).strip().isdigit() else 0
-        if limit and int(mc.get("schema") or 0) > limit:
-            return f"skipped (schema {mc.get('schema')} > {limit})"
         tmp = Path(tempfile.mkdtemp(prefix="mirrobot-mc-restore-"))
         for name, b64 in files.items():
             if name in ("context.db", "context.db-wal", "context.db-shm"):
@@ -137,8 +134,6 @@ def _restore_mc(archive: dict, mc_dir: str, max_schema: str) -> str:
                 pass
         finally:
             conn.close()
-        if limit and schema > limit:
-            return f"skipped (schema {schema} > {limit})"
         target = Path(mc_dir)
         target.mkdir(parents=True, exist_ok=True)
         try:
@@ -291,7 +286,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             if meta.get("thread") and _slug(str(meta.get("thread"))) != _slug(args.thread):
                 print(f"state: skip {name} (thread mismatch)")
                 continue
-            mc_note = _restore_mc(archive, args.mc_dir, args.mc_max_schema)
+            mc_note = _restore_mc(archive, args.mc_dir)
             print(f"mc: {mc_note}")
             if (archive.get("mc") or {}).get("files") and not mc_note.startswith("restored"):
                 archive, stripped = _strip_mc_sessions(archive)
@@ -324,8 +319,6 @@ def main(argv: list[str]) -> int:
     fetch.add_argument("--state-key", default="")
     fetch.add_argument("--mc-dir", default=os.environ.get("MAGIC_CONTEXT_STORAGE_DIR", ""),
                        help="Magic Context storage dir to restore into")
-    fetch.add_argument("--mc-max-schema", default=os.environ.get("MAGIC_CONTEXT_MAX_SCHEMA", ""),
-                       help="refuse a carried schema newer than this (native fallback)")
     fetch.add_argument("--token", default="")
     fetch.add_argument("--from-file", default="", help="local archive instead of the API (tests)")
     args = ap.parse_args(argv[1:])

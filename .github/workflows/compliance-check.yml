@@ -369,50 +369,11 @@ jobs:
           private-content-packs: ${{ secrets.CONTENT_PACKS_PRIVATE }}
           openshare-config-json: ${{ secrets.OPENSHARE_CONFIG_JSON }}
           openshare-bundle-url: ${{ vars.OPENSHARE_BUNDLE_URL || '' }}
+          magic-context-config-json: ${{ secrets.MAGIC_CONTEXT_CONFIG_JSON }}
           # The lane owns a durable system prompt: the assembly step writes
           # /tmp/mirrobot/standing-orders.md before the run, and opencode
           # reads it on every request.
           standing-orders-path: /tmp/mirrobot/standing-orders.md
-
-      # Magic Context is optional and off by default. The repo variable arms
-      # it; the root config file (gitignored, like custom_providers.json) is
-      # sealed into the secret; the plugin package is pinned by a variable.
-      # When on, native compaction is disabled so MC owns the context; the
-      # state restore step falls back to native when the carried store is
-      # unusable.
-      - name: Stage Magic Context (optional)
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          MC_ENABLED: ${{ vars.MAGIC_CONTEXT_ENABLED }}
-          MC_PLUGIN: ${{ vars.MAGIC_CONTEXT_PLUGIN }}
-          MC_CONFIG: ${{ secrets.MAGIC_CONTEXT_CONFIG_JSON }}
-          MC_MAX_SCHEMA: ${{ vars.MAGIC_CONTEXT_MAX_SCHEMA }}
-        run: |
-          if [ "$MC_ENABLED" != "true" ]; then
-            echo "magic context: off (native compaction)"
-            exit 0
-          fi
-          if [ -z "$MC_PLUGIN" ] || [ -z "$MC_CONFIG" ]; then
-            echo "::warning::MAGIC_CONTEXT_ENABLED is true but MAGIC_CONTEXT_PLUGIN or MAGIC_CONTEXT_CONFIG_JSON is missing; running native."
-            exit 0
-          fi
-          if ! printf '%s' "$MC_CONFIG" | jq -e 'type == "object"' >/dev/null 2>&1; then
-            echo "::error::MAGIC_CONTEXT_CONFIG_JSON is not a JSON object."
-            exit 1
-          fi
-          mkdir -p "$HOME/.config/cortexkit" "$RUNNER_TEMP/mc-store"
-          chmod 700 "$RUNNER_TEMP/mc-store"
-          printf '%s' "$MC_CONFIG" > "$HOME/.config/cortexkit/magic-context.jsonc"
-          chmod 600 "$HOME/.config/cortexkit/magic-context.jsonc"
-          CFG="$HOME/.config/opencode/opencode.json"
-          jq --arg p "$MC_PLUGIN" \
-            '.plugin = (((.plugin // []) + [$p]) | unique) | .compaction = {"auto": false, "prune": false, "background": false}' \
-            "$CFG" > "$CFG.mc"
-          mv "$CFG.mc" "$CFG"
-          chmod 600 "$CFG"
-          echo "MAGIC_CONTEXT_STORAGE_DIR=$RUNNER_TEMP/mc-store" >> "$GITHUB_ENV"
-          echo "MAGIC_CONTEXT_MAX_SCHEMA=${MC_MAX_SCHEMA:-95}" >> "$GITHUB_ENV"
-          echo "magic context: on (plugin $MC_PLUGIN); native compaction off"
 
       # ======================================================================
       # PHASE 2: GATHER PR CONTEXT
@@ -768,23 +729,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}
-          MAGIC_CONTEXT_ENABLED: ${{ vars.MAGIC_CONTEXT_ENABLED }}
           STATE_OUT: ${{ runner.temp }}/compliance-state-root.txt
         run: |
           rm -f "$STATE_OUT"
           mc_out=$(python3 /tmp/session-state.py fetch \
             --repo "$GITHUB_REPOSITORY" --lane compliance --thread "pr-$PR_NUMBER" \
             --opencode "$(command -v opencode)" --out "$STATE_OUT" \
-            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" \
-            --mc-max-schema "${MAGIC_CONTEXT_MAX_SCHEMA:-}" 2>&1)
+            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" 2>&1)
           printf '%s\n' "$mc_out"
-          if [ "${MAGIC_CONTEXT_ENABLED:-}" = "true" ] && printf '%s' "$mc_out" | grep -q '^mc: skipped'; then
+          if printf '%s' "$mc_out" | grep -q '^mc: skipped'; then
             CFG="$HOME/.config/opencode/opencode.json"
-            if [ -f "$CFG" ]; then
+            if [ -f "$CFG" ] && jq -e '(.plugin // [])[]? | select(startswith("@cortexkit/opencode-magic-context"))' "$CFG" >/dev/null 2>&1; then
               jq '(.plugin // []) as $p | .plugin = ($p | map(select(startswith("@cortexkit/opencode-magic-context") | not))) | .compaction = {"auto": true, "prune": true, "background": false}' \
                 "$CFG" > "$CFG.native" && mv "$CFG.native" "$CFG" && chmod 600 "$CFG"
+              echo "::warning::Magic Context state unusable; running native compaction for this turn."
             fi
-            echo "::warning::Magic Context state unusable; running native compaction for this turn."
           fi
           if [ -s "$STATE_OUT" ]; then
             echo "SESSION_ROOT_ID=$(cat "$STATE_OUT")" >> "$GITHUB_ENV"

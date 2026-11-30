@@ -3443,8 +3443,12 @@ None.'
     "$(grep -q '_restore_mc(archive' "$SCRIPT_DIR/session-state.py" && grep -q 'quick_check' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
   check "mc: an unusable store strips marker rows for native" yes \
     "$(grep -q '_strip_mc_sessions' "$SCRIPT_DIR/session-state.py" && grep -q 'providerID' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
-  check "mc: the lane stages it only when armed" yes \
-    "$(grep -q 'Stage Magic Context (optional)' "$W" && grep -q 'MAGIC_CONTEXT_ENABLED' "$W" && echo yes || echo no)"
+  check "mc: bot-setup stages it from the plugin list only" yes \
+    "$(grep -q 'Stage Magic Context (automatic)' "$SCRIPT_DIR/../actions/bot-setup/action.yml" && grep -q 'startswith("@cortexkit/opencode-magic-context")' "$SCRIPT_DIR/../actions/bot-setup/action.yml" && echo yes || echo no)"
+  check "mc: every lane passes the config secret" "5" \
+    "$(for w in pr-review bot-reply bot-reply-guest issue-comment compliance-check; do grep -q 'magic-context-config-json' "$SCRIPT_DIR/../workflows/$w.yml" && echo "$w"; done | wc -l | tr -d ' ')"
+  check "mc: no arming variable exists" "0" \
+    "$(grep -rE 'MAGIC_CONTEXT_(ENABLED|PLUGIN|MAX_SCHEMA)' .github/workflows .github/actions .github/scripts 2>/dev/null | wc -l | tr -d ' ')"
   check "mc: the lane falls back to native compaction" yes \
     "$(grep -q 'running native compaction for this turn' "$W" && grep -q '"auto": true' "$W" && echo yes || echo no)"
   check "mc: the project config is an auto-load surface" yes \

@@ -55,6 +55,10 @@ inputs:
     description: 'Optional: absolute path of a standing-orders file appended to opencode instructions. The lane writes it after setup and before the run; opencode reads it on every request. Empty = no standing orders.'
     required: false
     default: ''
+  magic-context-config-json:
+    description: 'Optional: contents of the MAGIC_CONTEXT_CONFIG_JSON secret. Magic Context is armed by listing @cortexkit/opencode-magic-context in the opencode config plugin array; when present here, this config is staged at ~/.config/cortexkit/magic-context.jsonc and the runner store path is exported. No other switch exists.'
+    required: false
+    default: ''
 
 outputs:
   token:
@@ -402,6 +406,32 @@ runs:
         # matching ignores a trailing "[bot]".
         AI_REVIEWERS='coderabbitai chatgpt-codex-connector copilot-pull-request-reviewer copilot greptile-apps greptile-ai cursor claude sourcery-ai sourcery-ai-experiments qodo-code-review qodo-free-for-open-source-projects qodo-merge qodo-merge-pro qodo-ai codium-pr-agent cubic-dev-ai gemini-code-assist'
         echo "AI_REVIEWERS_JSON=$(printf '%s' "$AI_REVIEWERS" | tr ' ' '\n' | awk 'NF' | jq -R . | jq -sc 'map(ascii_downcase)')" >> "$GITHUB_ENV"
+
+    - name: Stage Magic Context (automatic)
+      shell: bash
+      env:
+        MC_CONFIG: ${{ inputs.magic-context-config-json }}
+      run: |
+        CFG="$HOME/.config/opencode/opencode.json"
+        MC_PLUGIN=$(jq -r '(.plugin // [])[]? | select(startswith("@cortexkit/opencode-magic-context"))' "$CFG" 2>/dev/null | head -1)
+        if [ -z "$MC_PLUGIN" ]; then
+          echo "magic context: off (plugin not listed in the opencode config)"
+          exit 0
+        fi
+        if [ -z "$MC_CONFIG" ]; then
+          echo "::error::The opencode config lists $MC_PLUGIN but MAGIC_CONTEXT_CONFIG_JSON is not set. Add the secret, or remove the plugin from the opencode config plugin list."
+          exit 1
+        fi
+        if ! printf '%s' "$MC_CONFIG" | jq -e 'type == "object"' >/dev/null 2>&1; then
+          echo "::error::MAGIC_CONTEXT_CONFIG_JSON is not a JSON object."
+          exit 1
+        fi
+        mkdir -p "$HOME/.config/cortexkit" "$RUNNER_TEMP/mc-store"
+        chmod 700 "$RUNNER_TEMP/mc-store"
+        printf '%s' "$MC_CONFIG" > "$HOME/.config/cortexkit/magic-context.jsonc"
+        chmod 600 "$HOME/.config/cortexkit/magic-context.jsonc"
+        echo "MAGIC_CONTEXT_STORAGE_DIR=$RUNNER_TEMP/mc-store" >> "$GITHUB_ENV"
+        echo "magic context: on ($MC_PLUGIN); store=$RUNNER_TEMP/mc-store"
 
     - name: Install content packs and mask credential leaves
       shell: bash
