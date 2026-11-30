@@ -210,6 +210,7 @@ Full reference with worked examples lives in [docs/configuration.md](docs/config
 | `AGENT_PAUSED` | `false` | Global kill switch, see [pause switches](#pause-switches) |
 | `OPEN_TRIGGERING` | `true` | `false` = on-demand summons limited to collaborators + trusted roster (auto paths stay open) |
 | `AGENT_PAUSED_PARTS_JSON` | all `false` | Per-part pause, see [pause switches](#pause-switches) |
+| `REVIEW_DRAFT_PRS` | `false` | Review draft PRs on creation too |
 | `AGENT_MODELS_JSON` | *(empty template)* | Per-agent models, see [docs](docs/configuration.md#agent_models_json) |
 | `BOT_IDENTITIES` | account login / stock names | Who the agent is (self-detection set) |
 | `BOT_TRIGGERS` | `mirrobot, mirrobot-agent` | What summons the agent (stems; commands derive) |
@@ -328,7 +329,8 @@ minify_json_secret.py                 # JSON → single-line secret string
 ```bash
 bash .github/scripts/assemble-prompt.sh --verify        # manifests resolve
 bash .github/scripts/assemble-prompt.sh --list          # see every mode
-bash .github/scripts/assemble-prompt.sh pr-review-first # read a full prompt
+bash .github/scripts/assemble-prompt.sh --system thread-system # the standing orders
+bash .github/scripts/assemble-prompt.sh agentlib-review        # the review pack
 bash .github/scripts/prompt-rule-fixtures.sh            # prompt structure green
 bash .github/scripts/scrub-fixtures.sh                  # security fixtures green (add --quick/--only/--parallel for local speed)
 ```

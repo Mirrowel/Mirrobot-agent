@@ -16,7 +16,7 @@ The batteries. CI enforcement of every machine contract the rest of these docs d
    - routing matrix, roster transforms, permission matrices (bash/read/edit/write deny patterns, ordered last-match-wins);
    - behavioral scripts against stubs: the posting toolkit in temp repos, `route-comment.sh`, the reaction lifecycle, `handle-mentions.sh`, the label renderer, `link-issue.sh`, `resolve-thread.sh`, `share-filter.sh` against live credential shapes;
    - strict YAML (duplicate-key-rejecting loader) over every workflow and action file.
-2. **`prompt-rule-fixtures.sh`** (~60 checks) — **machine contracts only**:
+2. **`prompt-rule-fixtures.sh`** (~65 checks) — **machine contracts only**:
    - every manifest assembles non-empty;
    - every braced `${VAR}` placeholder in assembled prose is in its renderer's envsubst list, and every listed variable is defined in the dummy environment — the lists are extracted from the workflows and the review kit at run time (single source, nothing duplicated in the battery);
    - a render leaves no unresolved `${VAR}`;
@@ -42,7 +42,7 @@ path runs each function in a subshell, the sequential path calls it directly, an
 
 ## The doctrine: machine contracts, not prose
 
-Prompt text is fully editable end to end — including rules, severity formats, posting recipes, security wording. CI never pins prompt prose. If a rule gets deleted, that is a diff to review (and the review agent scrutinizes `.github` changes with a taint alarm); it is not a CI failure. What CI enforces is what a *machine* depends on: assembly integrity, placeholder completeness, marker couplings, and manifest membership. The prompt battery is deliberately small: `~60` checks, no sentence pins.
+Prompt text is fully editable end to end — including rules, severity formats, posting recipes, security wording. CI never pins prompt prose. If a rule gets deleted, that is a diff to review (and the review agent scrutinizes `.github` changes with a taint alarm); it is not a CI failure. What CI enforces is what a *machine* depends on: assembly integrity, placeholder completeness, marker couplings, and manifest membership. The prompt battery is deliberately small: `~65` checks, no sentence pins.
 
 ## Local runs and speed
 

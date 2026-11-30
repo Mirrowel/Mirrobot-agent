@@ -5,14 +5,12 @@ One page per workflow. Each page covers: what triggers it, where it executes fro
 | Workflow | One-liner | Page |
 |---|---|---|
 | Agent Router | The single comment entrypoint, parses, dispatches exactly one target per match | [agent-router.md](agent-router.md) |
-| PR Review Trigger | Zero-secret stub: decides review-wanted, posts the pending marker, dispatches | [pr-review-trigger.md → merged into pr-review.md](pr-review.md) |
-| Inline Review Comment Router | Zero-secret signal: dispatches Bot Reply for an @mention in an inline review comment | [bot-reply.md](bot-reply.md) |
-| Inline Review Comment Bridge | `workflow_run` completion: finishes the dispatch for fork PRs (read-only tokens) | [bot-reply.md](bot-reply.md) |
-| PR Review | The reviewer agent, FIRST/FOLLOW-UP protocols, severity, verdicts | [pr-review.md](pr-review.md) |
+| PR Review Trigger | Zero-secret stub: decides review-wanted, posts the pending marker, dispatches the thread agent | [thread-lane.md](thread-lane.md) |
+| Inline Review Comment Router | Zero-secret signal: dispatches the thread agent for an @mention in an inline review comment | [thread-lane.md](thread-lane.md) |
+| Inline Review Comment Bridge | `workflow_run` completion: finishes the dispatch for fork PRs (read-only tokens) | [thread-lane.md](thread-lane.md) |
+| Thread Agent | One persistent session per thread: triage, review, mentions, fixes, merge orders | [thread-lane.md](thread-lane.md) |
 | Compliance Check | The end-of-life merge audit (`/mirrobot-check`) | [compliance-check.md](compliance-check.md) |
 | Compliance Gate | Redundant pending-marker poster, insurance against silent API outages | [compliance-gate.md](compliance-gate.md) |
-| Issue Analysis | Issue triage on open (duplicates, root cause, labels) | [issue-comment.md](issue-comment.md) |
-| Bot Reply on Mention | The general agent at HOME, conversations, investigations, contributions | [bot-reply.md](bot-reply.md) |
 | Bot Reply (Guest) | The guest lane: agent sessions in FOREIGN repos (cross-repo mentions, foreign reviews/discussions) | [bot-reply-guest.md](bot-reply-guest.md) |
 | Mention Poller | Cross-repo ears: the account's notifications → guest sessions | [mention-poller.md](mention-poller.md) |
 | Agent Bootstrap | One-dispatch setup: seeds every variable, prints the secrets checklist | [agent-bootstrap.md](agent-bootstrap.md) |
@@ -21,7 +19,7 @@ One page per workflow. Each page covers: what triggers it, where it executes fro
 
 ## The shared lifecycle
 
-**Base-branch sync doctrine** (for the stub and the gate above; the review-comment pair is in the table too): platform changes land on main; the integration branch ("dev" here, whatever yours is named) needs no per-batch sync; when it *should* be current (a stub or the gate changed), sync with `git merge main` into it, never copy-commits. Note the review-comment signal's file comes from the PR's **merge commit**, not from its base or from main: the merge commit is "base at the time the PR was last updated + the PR head", so any PR opened or pushed after the signal landed already carries it. A PR whose merge commit predates the signal gets no review-comment runs until something pushes to its branch (one push refreshes the merge ref). That only produces the *workflow file*; the work itself (Bot Reply, PR Review, Compliance) always runs from main and checks out the PR head at the recorded SHA. Full story: [design.md](../design.md#the-update-doctrine).
+**Base-branch sync doctrine** (for the stub and the gate above; the review-comment pair is in the table too): platform changes land on main; the integration branch ("dev" here, whatever yours is named) needs no per-batch sync; when it *should* be current (a stub or the gate changed), sync with `git merge main` into it, never copy-commits. Note the review-comment signal's file comes from the PR's **merge commit**, not from its base or from main: the merge commit is "base at the time the PR was last updated + the PR head", so any PR opened or pushed after the signal landed already carries it. A PR whose merge commit predates the signal gets no review-comment runs until something pushes to its branch (one push refreshes the merge ref). That only produces the *workflow file*; the work itself (the thread agent, the guest lane, compliance) always runs from main and checks out the PR head at the recorded SHA. Full story: [design.md](../design.md#the-update-doctrine).
 
 Several mechanics repeat across the agent workflows; documented once here, referenced everywhere:
 

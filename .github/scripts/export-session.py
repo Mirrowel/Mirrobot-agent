@@ -386,6 +386,39 @@ def _prepare_exports(exports: dict[str, dict]) -> dict[str, dict]:
     return exports
 
 
+KEEP_FILE_LIMIT = int(os.environ.get("MIRROBOT_KEEP_FILE_BYTES", str(256 * 1024)))
+KEEP_TOTAL_LIMIT = int(os.environ.get("MIRROBOT_KEEP_TOTAL_BYTES", str(1024 * 1024)))
+
+
+def _keep_capture(keep_dir: str | None) -> dict:
+    """Carry the agent's between-turn folder inside the archive.
+
+    Only regular files, relative paths, per-file and total caps. Anything
+    over a cap is dropped with a warning; credentials are forbidden by the
+    standing orders (this is a convenience store, not a secret store).
+    """
+    out: dict = {"files": {}, "bytes": 0, "dropped": []}
+    if not keep_dir:
+        return out
+    root = Path(keep_dir)
+    if not root.is_dir():
+        return out
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith("../") or rel.startswith("/") or ".." in Path(rel).parts:
+            out["dropped"].append(rel)
+            continue
+        size = path.stat().st_size
+        if size > KEEP_FILE_LIMIT or out["bytes"] + size > KEEP_TOTAL_LIMIT:
+            out["dropped"].append(rel)
+            continue
+        out["files"][rel] = base64.b64encode(path.read_bytes()).decode("ascii")
+        out["bytes"] += size
+    return out
+
+
 MC_ARCHIVE_LIMIT = int(os.environ.get("MAGIC_CONTEXT_ARCHIVE_LIMIT_BYTES", str(50 * 1024 * 1024)))
 
 
@@ -528,6 +561,8 @@ def main(argv: list[str]) -> int:
                     help="auto: offline snapshot only when no live share; always: also with a live share; never: no snapshot")
     ap.add_argument("--state-file", default="",
                     help="JSON delta cursor written by the context fetch; carried in the archive's state key")
+    ap.add_argument("--keep-dir", default=os.environ.get("MIRROBOT_KEEP_DIR", "/tmp/mirrobot-keep"),
+                    help="folder the agent keeps between turns; carried in the archive")
     args = ap.parse_args(argv[1:])
 
     pub = os.environ.get("SESSION_ARTIFACT_PUBKEY", "").strip()
@@ -678,6 +713,14 @@ def main(argv: list[str]) -> int:
             warnings.append(f"delta cursor not archived: {exc}")
             print(f"::warning::delta cursor not archived ({exc}); the next turn runs full context")
 
+    keep = _keep_capture(args.keep_dir)
+    if keep["files"]:
+        print(f"keep: archived {len(keep['files'])} file(s), {keep['bytes']} bytes")
+    if keep["dropped"]:
+        msg = "keep folder: dropped over-cap file(s): " + ", ".join(keep["dropped"][:10])
+        warnings.append(msg)
+        print(f"::warning::{msg}")
+
     archive = {
         "format": "mirrobot-archive",
         "v": 3,
@@ -697,11 +740,13 @@ def main(argv: list[str]) -> int:
             "snapshot_note": snapshot_note,
             "live": live,
             "mc": mc_summary,
+            "keep": {"files": len(keep["files"]), "bytes": keep["bytes"]},
             "state": bool(state),
         },
         "skills": {"loaded": loaded, "required": required},
         "sessions": exports,
         "mc": mc,
+        "keep": keep,
         "state": state,
     }
     payload = json.dumps(archive, ensure_ascii=False).encode("utf-8")

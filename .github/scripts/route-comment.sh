@@ -13,10 +13,11 @@
 #   stdout: zero or more of  review | compliance | reply  (space-separated)
 #   exit  : 0 always (a no-trigger comment is a normal outcome)
 #
-# Semantics (must replicate the ORIGINAL per-workflow guards exactly):
-#   - /mirrobot-review or /mirrobot_review  -> review      (PRs only)
+# Semantics:
 #   - /mirrobot-check  or /mirrobot_check   -> compliance  (PRs only)
-#   - @mirrobot or @mirrobot-agent mention  -> reply
+#   - @mirrobot or @mirrobot-agent mention  -> reply (the thread agent decides
+#     what the request is; the old /mirrobot-review command is retired -
+#     "please review this" in natural language is the same request)
 #   - compound comments yield ALL matches (parallel agents, as before)
 #   - trigger words count ONLY in actual content: fenced code blocks
 #     (```), inline code (`...`), and quoted lines (> ...) are stripped first
@@ -42,7 +43,6 @@ clean=$(awk '
 routes=""
 stems="${BOT_TRIGGER_STEMS:-mirrobot,mirrobot-agent}"
 mention_re=""
-review_re=""
 check_re=""
 first=1
 # set -f: a stem is admin-controlled data, but a glob character in it (`*`)
@@ -53,18 +53,16 @@ for stem in $(printf '%s' "$stems" | tr ',' ' '); do
   esc=$(printf '%s' "$stem" | sed 's/[][^.*+?(){}\\$|]/\\&/g')
   sep=""; [ $first = 1 ] || sep="|"
   mention_re="${mention_re}${sep}@${esc}"
-  review_re="${review_re}${sep}/${esc}[-_]review"
   check_re="${check_re}${sep}/${esc}[-_]check"
   first=0
 done
 set +f
-if printf '%s' "$clean" | grep -qiE "$review_re"; then routes="$routes review"; fi
 if printf '%s' "$clean" | grep -qiE "$check_re";  then routes="$routes compliance"; fi
 if printf '%s' "$clean" | grep -qiE "$mention_re"; then routes="$routes reply"; fi
 
-# Review/compliance commands only apply to pull requests.
+# The compliance command only applies to pull requests.
 if [ "$is_pr" != "true" ]; then
-  routes=$(printf '%s' "$routes" | sed 's/ review//; s/ compliance//')
+  routes=$(printf '%s' "$routes" | sed 's/ compliance//')
 fi
 
 routes="${routes# }"   # trim the single leading space, if any

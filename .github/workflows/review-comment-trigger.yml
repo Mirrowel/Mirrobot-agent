@@ -131,9 +131,10 @@ jobs:
           # FAST PATH: dispatch directly when this run holds a write token
           # (every same-repo PR). Fork PRs get a read-only token, the call
           # fails, and the fallback below hands the id to the bridge.
-          if gh workflow run bot-reply.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
-               -f commentId="$COMMENT_ID" -f threadNumber="$PR_NUMBER" -f threadType=review-comment; then
-            echo "::notice::Dispatched Bot Reply for review comment #${COMMENT_ID} on PR #${PR_NUMBER}."
+          if gh workflow run thread-turn.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
+               -f commentId="$COMMENT_ID" -f threadNumber="$PR_NUMBER" -f threadType=review-comment \
+               -f reason=review_comment -f actor="$COMMENT_AUTHOR"; then
+            echo "::notice::Dispatched the thread agent for review comment #${COMMENT_ID} on PR #${PR_NUMBER}."
             echo "fallback=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

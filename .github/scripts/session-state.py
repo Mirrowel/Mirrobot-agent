@@ -168,6 +168,37 @@ def _restore_mc(archive: dict, mc_dir: str) -> str:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _restore_keep(archive: dict, keep_dir: str) -> str:
+    """Restore the agent's between-turn folder; return a status line."""
+    files = (archive.get("keep") or {}).get("files") or {}
+    if not files:
+        return "none"
+    if not keep_dir:
+        return "skipped (no keep dir)"
+    root = Path(keep_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    restored = 0
+    for name, b64 in files.items():
+        rel = Path(str(name))
+        if rel.is_absolute() or ".." in rel.parts:
+            continue
+        target = root / rel
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = base64.b64decode(b64)
+            if len(data) > 256 * 1024:
+                continue
+            target.write_bytes(data)
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+            restored += 1
+        except Exception:  # noqa: BLE001 - one bad file never fails the restore
+            continue
+    return f"restored {restored} file(s)"
+
+
 def _strip_mc_sessions(archive: dict) -> tuple[dict, int]:
     """Drop Magic Context marker rows for a native run (never mutate the archive)."""
     out = copy.deepcopy(archive)
@@ -352,6 +383,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 failure = failure or f"{name}: {exc}"
                 print(f"state: skip {name} ({exc})")
                 continue
+            print(f"keep: {_restore_keep(archive, args.keep_dir)}")
             cursor = archive.get("state")
             has_cursor = isinstance(cursor, dict) and isinstance(cursor.get("v"), int)
             if has_cursor and cursor_out:
@@ -388,6 +420,8 @@ def main(argv: list[str]) -> int:
     fetch.add_argument("--state-key", default="")
     fetch.add_argument("--mc-dir", default=os.environ.get("MAGIC_CONTEXT_STORAGE_DIR", ""),
                        help="Magic Context storage dir to restore into")
+    fetch.add_argument("--keep-dir", default=os.environ.get("MIRROBOT_KEEP_DIR", "/tmp/mirrobot-keep"),
+                       help="folder for files the agent keeps between turns")
     fetch.add_argument("--token", default="")
     fetch.add_argument("--from-file", default="", help="local archive instead of the API (tests)")
     fetch.add_argument("--cursor-out", default="",

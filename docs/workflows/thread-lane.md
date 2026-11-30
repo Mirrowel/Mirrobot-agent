@@ -1,0 +1,98 @@
+# Thread Agent (one session per thread)
+
+The thread agent handles every non-compliance request a conversation thread
+makes: triage on a new issue, review on a new PR, re-review after a push,
+answers, investigations, fixes and maintainer merge orders. It is **one
+persistent session per thread**, resumed from an encrypted state archive, not
+one workflow per job.
+
+Compliance is deliberately separate: it is an independent auditor with its own
+session, its own identity and its own report artifact. The thread agent may
+start it (`post/run-compliance.sh`) and wait for the verdict; it never performs
+the audit itself.
+
+## Entry paths
+
+| Trigger | Workflow | Inputs |
+|---|---|---|
+| Issue opened | `thread-turn.yml` (`issues: opened`) | derived from the event |
+| PR opened / ready / reopened | `pr-review-trigger.yml` (zero-secret base-branch stub) | `threadType=pr`, `reason=review` |
+| Push on an `Agent Monitored` PR | same stub | `threadType=pr`, `reason=sync` |
+| Review requested of the bot | same stub | `threadType=pr`, `reason=review_requested` |
+| @mention in an issue/PR comment | `agent-router.yml` | `threadType=issue|pr`, `reason=mention`, `commentId` |
+| @mention in a discussion (comment or new body) | `agent-router.yml` | `threadType=discussion[-new]`, `reason=mention|discussion_new` |
+| @mention in an inline review comment | `review-comment-trigger.yml` (+ `review-comment-bridge.yml` for forks) | `threadType=review-comment`, `reason=review_comment`, `commentId` |
+
+Draft PRs are reviewed on creation only when the `REVIEW_DRAFT_PRS` repository
+variable is `true`; the default is non-draft only. Pushes are re-reviewed only
+on PRs carrying the `Agent Monitored` label, exactly as before.
+
+## What the agent receives
+
+**Standing orders** (system prompt, static for every home turn; the guest lane
+has its own static file): identity, security brief, voice, tool restrictions,
+posting, communication, error handling, working style, scope of action,
+severity, the generalist mission, the operating model (statefulness, workspace
+reset, keep folder, channel rule, tool/task catalog) and the installed skills.
+The same text arrives every request, so it survives compaction.
+
+**The turn message** (user prompt, generated per turn):
+
+1. the thread identity;
+2. **requests**: every summon found since the last turn, plus the dispatched
+   trigger with its reason (opened, sync, review requested, mention, inline,
+   triage);
+3. **what changed since your last turn** (or the thread from the beginning on
+   the session's first turn): commits, comments, edits, deletions, reviews,
+   inline threads, metadata, labels and events. The agent's own posts are
+   omitted (compliance reports are kept); AI reviewer summaries are collapsed;
+   every body is capped;
+4. the keep-folder listing, when it has files.
+
+The full snapshot of the thread is written to
+`/tmp/mirrobot-context/turn.md` every turn. Diff files are never inlined: for
+PR threads the review kit lives at `/tmp/kit/<number>/` (`meta.txt` states the
+review type, the head, last reviewed SHA, and the diff paths).
+
+## State and the keep folder
+
+One archive per thread: `state-thread-<pr-N|issue-N|disc-N>-...enc`, MRB3
+sealed for the operator and the workflow, kept 30 days, superseded archives
+pruned after each successful upload (`SESSION_STATE_KEEP_HISTORY=true` opts
+out). The archive carries: the family session export, the Magic Context store
+when the plugin is loaded, the delta cursor, and `/tmp/mirrobot-keep/` (small
+files only, capped, no credentials). The next turn restores all three; a
+missing, expired or unusable archive runs a full-context turn and says so in
+the summary.
+
+The workspace, `/tmp` and every checkout are rebuilt each turn. Only the keep
+folder survives, and the standing orders say so.
+
+## Concurrency
+
+Every entry path lands in one group per thread (`thread-pr-25`,
+`thread-issue-8`, `thread-disc-14`) with `cancel-in-progress: false`. A second
+trigger waits; a third replaces the pending one. Nothing is lost: the next
+turn's timeline covers everything that happened, and the requests section
+lists every summon. Compliance keeps its own group and session.
+
+## Commands
+
+`/mirrobot-check` remains: it dispatches the separate compliance lane. The
+review slash command is retired; "please review this" in natural language is
+the same request and the agent decides the artifact from the request. Logins
+still work as mentions (`@mirrobot-agent ...`), as before.
+
+## Pauses
+
+`AGENT_PAUSED=true` stops all agent work. `AGENT_PAUSED_PARTS_JSON` keys keep
+their meaning: `pr-review` covers PR review/sync/review-requested turns,
+`issue-analysis` covers issue triage, `bot-reply` covers mentions and inline
+summons, `compliance-check` covers the auditor.
+
+## Related
+
+- [overview.md](overview.md) for the execution map.
+- [../../ARCHITECTURE.md](../../ARCHITECTURE.md) for the prompts, posting
+  toolkit and artifact contracts.
+- [compliance-check.md](compliance-check.md) for the separate auditor.

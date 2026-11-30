@@ -10,8 +10,11 @@ All agent behavior prose lives in `.github/prompts/parts/*.md`, there is no prom
 parts/security-brief.md        ← every session starts here
 parts/on-topic-guardrail.md    ← off-topic deflection
 parts/severity.md              ← the 🔴🟠🟡🔵 ladder (every mode)
-parts/mission-review.md        ← the reviewer's identity and judgment rules
-manifests/pr-review-first.manifest  ← = the FIRST-review assembly
+parts/mission-agent.md         ← the generalist's task catalog (every turn)
+parts/operating-model.md       ← statefulness, workspace reset, keep folder, channels
+manifests/thread-system.manifest  ← the standing orders every home turn receives
+manifests/thread-turn.manifest    ← the per-turn message (thread identity)
+manifests/agentlib-review.manifest ← the review pack the agent loads on demand
 ```
 
 Workflows call `bash /tmp/assemble-prompt.sh <mode> | envsubst "$VARS"`. The assembler is fail-closed (a manifest naming a missing part kills the run), installs the skills the manifest declares, and is `--verify`-able (no missing parts or skills, no orphan parts, no duplicate headings).
@@ -132,9 +135,9 @@ The platform is configurable **and** universal, but it is not zero-edit for ever
 |---|---|---|
 | **Language toolchain** | `permissions.example.json` → your `OPENCODE_CONFIG_JSON` | The `bash` denies. The stock profile already allows Python, Node, npm, npx and the usual build tools. Add denies for what your repository must never run, keeping the catch-all and the targeted denies intact. |
 | **Compliance rule documents** | `.github/compliance.toml` + its markdown files | What the final audit checks and which changed files put each rule in scope. |
-| **Diff budgets** | `DIFF_MAX_BYTES` env in the diff-generating steps | How much diff the agent is fed. |
+| **Diff budgets** | `DIFF_SPLIT_BYTES` env in `compliance-check.yml`; the kit's 1 MB default | How large a diff gets before it is split into navigable parts. |
 | **Scrub trust branches** | `AUTOLOAD_BRANCHES` in `scrub-workspace.sh` | Which branches vouch for auto-load content, `main dev` by default; the taint anchor is main-only. |
-| **Maintained base branches** | `MAINTAINED_BASE_BRANCHES` env in `pr-review.yml` | Which PR targets count as "maintained" for trust-context wording. |
+| **Maintained base branches** | `MAINTAINED_BASE_BRANCHES` env in `thread-turn.yml` | Which PR targets count as "maintained" for trust-context wording. |
 | **CI integration** | `scrub-fixtures.yml` paths filter | Which paths trigger the battery. |
 | **Prompt voice** | `parts/*.md` | The agent's tone and procedures, per-repo flavor is expected; nothing in CI pins the wording. |
 

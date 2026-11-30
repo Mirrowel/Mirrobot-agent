@@ -16,7 +16,7 @@ Post one bundled, actionable review; record and report findings through the Seve
 
 ## Review Type Context
 
-This is a **${REVIEW_TYPE}** review; the protocol section defines the process.
+The review kit at `/tmp/kit/<number>/meta.txt` states whether this is a FIRST or FOLLOW-UP review and names the diff paths. The protocol section defines the process.
 ${REBASE_CONTEXT}
 
 # [THE WORKFLOW]

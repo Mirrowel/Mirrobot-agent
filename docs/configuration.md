@@ -32,7 +32,7 @@ A `_JSON` suffix appears only on variables that actually are JSON.
 
 ### `AGENT_PAUSED_PARTS_JSON`
 
-Lane keys: `pr-review`, `bot-reply`, `bot-reply-guest` (the foreign-repo lane), `compliance-check`, `issue-comment`, `stub`, `router`.
+Lane keys: `pr-review` (PR review, sync and review-requested turns), `bot-reply` (mentions and inline summons), `issue-analysis` (issue triage), `compliance-check`, `bot-reply-guest` (the foreign-repo lane), `stub`, `router`. The three home keys map to turn reasons in the merged thread lane; the key names are kept so existing variables keep working.
 **Default:** all `false` (seeded). **Type:** per-part pause.
 
 ```json
@@ -40,6 +40,11 @@ Lane keys: `pr-review`, `bot-reply`, `bot-reply-guest` (the foreign-repo lane), 
 ```
 
 Pause one agent part: `true` = that part skips visibly (gray), the router stops dispatching it, and its manual dispatches skip too. Missing keys (or the whole variable) mean *not* paused. Malformed JSON fails the run with a visible error: a broken kill switch must not be silently ignored. `AGENT_PAUSED` stays the global kill above all parts.
+
+### `REVIEW_DRAFT_PRS`
+**Default:** unset (`false`). **Type:** boolean.
+
+When `true`, a draft PR is reviewed on creation like a non-draft one (and on pushes when `Agent Monitored` is applied). The default reviews non-draft PRs only. Pushes are still re-reviewed only on PRs labeled `Agent Monitored`.
 
 ### `OPEN_TRIGGERING`
 **Default:** `true` (seeded). **Type:** perimeter toggle.
@@ -116,10 +121,9 @@ Everything is *up to*, newest-first, deduped. **Filter before cap, everywhere:**
 
 ```json
 {
-  "pr-review":        { "model": "anthropic/claude-sonnet-4", "fast": "anthropic/claude-haiku-4" },
+  "thread-turn":      { "model": "anthropic/claude-sonnet-4", "fast": "anthropic/claude-haiku-4" },
   "bot-reply":        { "model": "openai/gpt-5" },
-  "compliance-check": { "model": "anthropic/claude-sonnet-4" },
-  "issue-comment":    { "model": "anthropic/claude-haiku-4" }
+  "compliance-check": { "model": "anthropic/claude-sonnet-4" }
 }
 ```
 
@@ -408,7 +412,7 @@ Related variables: [`OPENSHARE_PASSIVE`](#openshare_passive) (opt out of the pas
 | Want | Set |
 |---|---|
 | Different model per agent | `AGENT_MODELS_JSON` |
-| Quieter/cheaper triage | `issue-comment` entry in the same variable |
+| Quieter/cheaper triage | `thread-turn` model, or pause `issue-analysis` |
 | Smaller first prompts on noisy repos | `CONTEXT_LIMITS_JSON` |
 | Mute another bot entirely | `CONTEXT_IGNORE_AUTHORS` |
 | Drop a recurring noise post | `CONTEXT_FILTER_PATTERNS_JSON` (remember: replaces defaults) |

@@ -138,6 +138,7 @@ jobs:
             fi
           fi
 
-          echo "::notice::Bridging review comment #${COMMENT_ID} (by @${author}) on PR #${pr} to Bot Reply."
-          gh workflow run bot-reply.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
-            -f commentId="$COMMENT_ID" -f threadNumber="$pr" -f threadType=review-comment
+          echo "::notice::Bridging review comment #${COMMENT_ID} (by @${author}) on PR #${pr} to the thread agent."
+          gh workflow run thread-turn.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
+            -f commentId="$COMMENT_ID" -f threadNumber="$pr" -f threadType=review-comment \
+            -f reason=review_comment -f actor="$author"

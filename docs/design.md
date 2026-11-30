@@ -8,7 +8,7 @@ The single most important fact: **GitHub decides which copy of a workflow file r
 
 | Trigger family | Executes from | Who uses it |
 |---|---|---|
-| `issue_comment`, `issues`, `workflow_dispatch`, `repository_dispatch`, `schedule` | **default branch**, always | Agent Router, Issue Analysis, Bot Reply, PR Review, Compliance Check, Mention Poller, Bootstrap |
+| `issue_comment`, `issues`, `workflow_dispatch`, `repository_dispatch`, `schedule` | **default branch**, always | Agent Router, Thread Agent, Compliance Check, Mention Poller, Bootstrap |
 | `pull_request_target`, `pull_request` | **the PR's base branch** | PR Review Trigger (stub), Compliance Gate |
 
 Everything that *thinks* (agent sessions, prompt assembly, the scrub, routing decisions) runs from the default branch on every PR, no exceptions. The two workflows that can execute from a PR's base branch are deliberately the two that hold **zero secrets and no checkout**: a dispatcher (the stub) and a status poster (the gate). Even a tampered copy of either has a bounded ceiling (review-timing control and status noise with a one-hour token) and the stub's dispatch always targets `--ref <default-branch>`, so nothing downstream ever executes attacker-influenced code.
@@ -27,26 +27,32 @@ Throughout, "dev" means *your integration branch, whatever it's named*: the bran
 ## The life of a pull request
 
 ```
- PR opened / ready / reopened ──► PR Review Trigger (stub, base-branch copy)
-                                      │ decides: review wanted?  no ──► nothing runs at all
-                                      │ yes
-                                      ├─► posts pending compliance-check status
-                                      └─► dispatches PR Review  ── (always from main)
-                                                                    │ scrub → context → agent session
-                                                                    │ posts review w/ severity + verdict
- push (synchronize) ──► stub ──► only with 'Agent Monitored' label ─┘
- reviewer asks in comments ──► Agent Router ──► dispatches PR Review (same machinery, comment context)
+ issue opened ──────────────────────────────► Thread Agent (one session per issue)
+ PR opened / ready / reopened ──► Stub ──► Thread Agent (first turn: review)
+ push (synchronize) ──► stub ──► only with 'Agent Monitored' label ──► Thread Agent (delta turn)
+ @mention / inline review comment ──► Router / signal ──► Thread Agent (same session, delta)
+ review requested of the bot ──► stub ──► Thread Agent (delta turn)
  PR ready to merge ──► someone comments /mirrobot-check ──► Router ──► Compliance Check
                                                                     │ posts compliance status + report
                                                                     │ BLOCKED / WARNINGS / COMPLIANT
   merge ──► the ruleset requires the green compliance-check status
 ```
 
+The thread agent is one persistent session per thread (issue, PR or
+discussion), resumed from its encrypted archive. Its turn message carries the
+requests and a generated timeline of what moved since the last turn; the
+standing orders (identity, rules, task catalog, tool paths) are static and
+arrive on every request. Review rigor lives in a pack the agent loads when the
+request is a review; the review kit supplies the diffs, head SHAs and review
+memory. Every entry path shares one concurrency group per thread, so the
+session is never restored twice at once. Details:
+[workflows/thread-lane.md](workflows/thread-lane.md).
+
 Key properties:
 
-- **A declined review triggers nothing.** The stub's decision and its dispatch are the same act; declined events never spin up a PR Review run.
-- **Reviews serialize per PR** (concurrency group `PR Review-<N>`), so a manual review request and an auto-trigger can't race or interleave.
-- **Follow-ups are incremental.** The agent's posted reviews carry a footer with the last-reviewed SHA; the next run detects it, loads the FOLLOW-UP protocol, and works the delta with full memory of its own previous findings.
+- **A declined review triggers nothing.** The stub's decision and its dispatch are the same act; declined events never spin up a thread turn.
+- **Turns serialize per thread** (concurrency group `thread-<key>`, `cancel-in-progress: false`), so a mention, a push and a review request can never restore the same session concurrently. Late triggers queue; the next turn's timeline covers everything.
+- **Follow-ups are incremental.** The review kit reads the `last_reviewed_sha` marker from the agent's own prior reviews and produces the incremental diff; the timeline carries only what changed since the previous turn. Both the session and the kit's memory hold the agent's previous findings.
 - **Compliance runs once, at the end, on request.** It is a different agent with a different checklist (practices and consistency, not code correctness, that's the reviewer's job).
 
 ## The comment routing flow
@@ -123,7 +129,7 @@ Issues carry relationships: a parent, sub-issues that are pieces of its work, an
 
 ## The prompt system
 
-A mode's prompt is an *assembly*, built at run time. `.github/prompts/parts/` holds every block of prose (shared rules, per-mode missions, protocols); `.github/prompts/manifests/` holds ordered part-name lists; a manifest **is** a mode (`pr-review-first`, `bot-reply`, `compliance-followup`, ...). At run time, `assemble-prompt.sh` concatenates the manifest's parts, installs the skills the manifest declares (only when the lane asks, with `SKILLS_INSTALL=1`; the installed description is the skill's trigger, since opencode lists installed skills itself), and `envsubst` then injects the run's context variables (thread identity, thread context, diffs, trust warnings). Modes that share a part share it byte-identically by construction, so duplicated guidance cannot drift.
+A mode's prompt is an *assembly*, built at run time. `.github/prompts/parts/` holds every block of prose (shared rules, per-mode missions, protocols); `.github/prompts/manifests/` holds ordered part-name lists; a manifest **is** a mode (`thread-system`, `thread-turn`, `agentlib-review`, `compliance-followup`, ...). At run time, `assemble-prompt.sh` concatenates the manifest's parts, installs the skills the manifest declares (only when the lane asks, with `SKILLS_INSTALL=1`; the installed description is the skill's trigger, since opencode lists installed skills itself), and `envsubst` then injects the run's context variables (thread identity, thread context, diffs, trust warnings). Modes that share a part share it byte-identically by construction, so duplicated guidance cannot drift.
 
 Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one body plus a framing for each delivery the skill uses, injected inline where the need is constant and installed as an opencode skill where it is not. The workflow decides per run which skills exist (thread type, lane), a required skill that never loads is reported by the session exporter, and a skill that cannot be rendered fails the run before the session starts.
 

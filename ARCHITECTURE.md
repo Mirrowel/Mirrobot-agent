@@ -30,7 +30,7 @@
 
 **Agent Workflow Layer:**
 - Purpose: The privileged workflows that assemble context, run the LLM session, and post verified output (reviews, replies, compliance reports)
-- Location: `.github/workflows/` (`pr-review.yml`, `bot-reply.yml`, `bot-reply-guest.yml` — the foreign-repo guest lane, `compliance-check.yml`, `issue-comment.yml`, plus support workflows `mention-poller.yml`, `agent-bootstrap.yml`, `scrub-fixtures.yml`, `excerpts-refresh.yml`)
+- Location: `.github/workflows/` (`thread-turn.yml` — the home thread agent, `bot-reply-guest.yml` — the foreign-repo guest lane, `compliance-check.yml`, plus support workflows `mention-poller.yml`, `agent-bootstrap.yml`, `scrub-fixtures.yml`, `excerpts-refresh.yml`)
 - Contains: Dispatch-only workflow YAML with editable knob blocks, inline verification steps
 - Depends on: Composite actions (`.github/actions/`), scripts (`.github/scripts/`), prompt doctrine (`.github/prompts/`), the `OPENCODE_*` secrets
 - Used by: The dispatch layer, GitHub schedules, manual dispatch
@@ -69,7 +69,7 @@
 1. `issue_comment[created]` wakes `agent-router.yml` (default-branch by GitHub rule) with a generic bot guard on the job `if`; exact identity membership is checked in the routing step after `bot-config.sh` resolves the identity set
 2. Comment body is parsed once by `.github/scripts/route-comment.sh` against the stem-derived trigger matrix (trigger words inside quotes/code fences are ignored); text arrives via `env:`, never interpolation
 3. Open-triggering gate: when `OPEN_TRIGGERING=false`, a routed comment is accepted only from collaborators (event-payload `author_association`) or the `TRUSTED_AGENT_USERS` roster; anyone else gets a visible decline notice and nothing dispatches (auto paths are never gated)
-4. Router dispatches matching targets (`pr-review.yml`, `bot-reply.yml`, `compliance-check.yml`) by comment id; targets re-fetch the comment from the API by id, so author/body never arrive from dispatch inputs
+4. Router dispatches matching targets (`thread-turn.yml` for mentions, `compliance-check.yml` for `/mirrobot-check`) by comment id; targets re-fetch the comment from the API by id, so author/body never arrive from dispatch inputs
 5. Routing decisions are logged to the run step summary; the router run is the audit trail
 
 **Discussion Routing (home + foreign discussions):**
@@ -79,10 +79,10 @@
 
 **PR Review (the life of a review):**
 1. PR event → `pr-review-trigger.yml` stub (runs from the PR's **base branch**, zero secrets, no checkout) decides if a review is wanted and posts the pending merge-blocker status; declined events dispatch nothing
-2. Dispatch → `pr-review.yml` (runs from `main`): runtime input validation, fast "eyes" reaction in account mode, identity minting via `.github/actions/bot-setup/action.yml`
+2. Dispatch → `thread-turn.yml` (runs from `main`): runtime input validation, the trigger's reaction lifecycle, identity minting via `.github/actions/bot-setup/action.yml`
 3. `scrub-workspace.sh` scrubs the workspace **before** any PR checkout; split-trust rules quarantine untrusted auto-load content to `/tmp/scrub-quarantine/` and raise the protected-path taint alarm for `.github` changes and for tampered auto-load content (evil-merge safe)
 4. Context assembly: `.github/scripts/fetch-pr-discussion.sh` (three-block separation: previous bot reviews / older review history / thread context, with noise filtering, chronological rendering (newest-N selected after filtering, oldest-first presentation), and an addressable id on every conversation line — `[id N]` for REST comments/reviews, `[DC_...]` for discussion nodes; with `TRIGGER_REVIEW_COMMENT_ID` set — an inline review-comment summon — it also renders the summoning review first, in full: its body, its inline threads, and the thread the agent was called in even when resolved or outdated, with a placeholder left at the review's place in the history and that review filtered out of the review-memory blocks), `.github/scripts/fetch-roster.sh` (trusted-people roster), requester-context action (factual trust line; manual-dispatch actors resolve via the collaborator permission API, and an unresolvable association is worded unknown, never dressed up as a GitHub-verified NONE)
-5. `generate-review-kit.sh` produces the diff files, review type (FIRST/FOLLOW-UP via the rebase ladder shared by the kit, `bot-reply.yml`, and `compliance-check.yml`: the newest reviewed marker that is an ancestor of HEAD is the incremental base; when a force-push makes every marker unreachable the run keeps FOLLOW-UP awareness + FULL diff + a rebase note instead of silently downgrading to FIRST), changed files (paginated REST files API rendered as compact per-file status+counts lines — `gh pr view --json files` caps at one page and lies about larger PRs), and baked instruction sets under `/tmp/kit/<pr>/`
+5. `generate-review-kit.sh` produces the diff files, review type (FIRST/FOLLOW-UP via the rebase ladder: the newest reviewed marker that is an ancestor of the head is the incremental base; when a force-push makes every marker unreachable the run keeps FOLLOW-UP awareness + FULL diff + a rebase note instead of silently downgrading to FIRST), changed files (paginated REST files API rendered as compact per-file status+counts lines — `gh pr view --json files` caps at one page and lies about larger PRs), `meta.txt` (type, head, last reviewed, diff paths), the single `agentlib-review` pack and the review memory under `/tmp/kit/<pr>/`
 6. `.github/scripts/assemble-prompt.sh <manifest>` concatenates the mode's parts (fail-closed: a missing part exits 1 rather than sending a short prompt); caller pipes through `envsubst`
 7. The OpenCode session (`opencode run`, optionally streaming live to OpenShare) does the work; concurrency groups serialize reviews per PR
 8. Verification: footer/SHA checks with repair, `.github/scripts/react.sh` closes the reaction lifecycle on the post that triggered the run (eyes → rocket/confused for comments, inline review comments, PR/issue bodies and discussion subjects), `.github/scripts/share-filter.sh` redacts credential-shaped output before it reaches the public log
@@ -105,7 +105,7 @@
 - Pattern: Plain markdown; referenced by name in manifests; a part edit propagates to every mode that uses it
 
 **Mode manifest:**
-- Purpose: The assembly order of parts for one agent mode (14 modes, e.g. `pr-review-first`, `bot-reply`, `bot-reply-guest`, `agentlib-investigate`), plus the skills that mode receives
+- Purpose: The assembly order of parts for one agent mode (13 manifests, e.g. `thread-system`, `thread-turn`, `agentlib-review`, `bot-reply-guest`, `compliance-followup`), plus the skills that mode receives
 - Location: `.github/prompts/manifests/*.manifest`
 - Pattern: One directive per line: `<part>`, `inline:<skill>` (content injected at that position), `skill:<skill>` (installed and routed; `!` marks it required for the load report). `#` comments allowed; verified by `assemble-prompt.sh --verify` (no missing parts or skills, no orphans, no duplicate headings outside code fences)
 
@@ -118,7 +118,7 @@
 - Purpose: The one place that writes a GitHub artifact's identity tag, signature and coverage marker, and the only path that validates inline anchors before the API sees them
 - Location: `.github/scripts/post/` (`_lib.sh` plus sixteen scripts), staged under `/tmp/post` before the checkout in all five agent lanes
 - Pattern: bodies only from files; the SHA comes from `/tmp/head_sha.txt`, is verified as a real commit, and `--sha` overrides it for a deliberately different commit; inline comments are validated with POSIX awk against the PR diff (nearest commentable line on failure, `--file-level` fallback); `gh api` endpoints are relative because Git Bash rewrites a leading slash; review and compliance tags plus metadata markers are appended idempotently; `edit-labels.sh` validates names against the live labels (maintainer labels need `--allow-maintainer`); `set-status.sh` enforces the state enum, the 140-character description and an optional target URL; `artifact-footer.sh` prints the block for a hand-rolled post; `run-compliance.sh` (`status | start | wait`) is the one sanctioned workflow dispatch, pinned to the default branch, for a merge order's compliance step; `issue-hierarchy.sh` renders the read-only hierarchy block the context lanes append, and `link-issue.sh` (`show | add-subissue | remove-subissue | block | unblock`) is the write path, keeping node ids and GraphQL mutations inside the script; `resolve-thread.sh` (`list | resolve`) resolves one of the agent's own review threads and refuses a human's; every script takes `--dry-run`
-- Coupling: the review and compliance verifiers expect and repair the tags; bot-reply's review detection is marker-only
+- Coupling: the review verifier and the compliance verifier expect and repair the tags; the kit's FIRST/FOLLOW-UP detection is marker-only
 
 **Split-trust scrub:**
 - Purpose: Keep PR content as data while still letting the agent read its own quarantined instructions
@@ -136,7 +136,7 @@
 - Pattern: Identities = `BOT_IDENTITIES` variable (comma-separated logins) ∪ the live `/user` login (account mode), with the stock names as fallback only when both are absent; trigger stems = `BOT_TRIGGERS` variable, else identity-derived, else the stock words; each stem derives `@stem`, `/stem-review`, `/stem-check` forms. Also exports `BOT_IDENTITY_LIST` / `BOT_IDENTITY_PRIMARY` (display case preserved, deduped) so prompt parts self-check identities via envsubst instead of hardcoding them. Consumers match against the lowercased `BOT_NAMES_JSON` array, which one unconditional early Normalize-identity step per agent workflow owns (flat `BOT_IDENTITIES` → lowercased JSON array); workflows never re-declare `BOT_NAMES_JSON` in `env:` (fixture-pinned — a job-level declaration would shadow the export). No identity or trigger word is hardcoded in workflows, scripts, or the worker; a renamed or forked bot changes one variable
 
 **Review kit:**
-- Purpose: Self-serve review context for ANY PR, from any thread, used both by `pr-review.yml` and by the agent itself on demand ("review PR #42" from an unrelated issue)
+- Purpose: Self-serve review context for ANY PR, from any thread, used both by `thread-turn.yml` (pre-generated for the thread's PR) and by the agent itself on demand ("review PR #42" from an unrelated issue)
 - Location: `.github/scripts/generate-review-kit.sh`
 - Pattern: Kit-scoped files under `/tmp/kit/<pr>/` (never clobbers the thread's own state); stdout `KIT RESULT` summary is the caller's selector; a kit that cannot pin the PR head SHA (REST `.head.sha` vs GraphQL `.headRefOid`) exits loudly rather than writing a null marker downstream flows trust, and the transient `context.env` byproduct is deleted once review memory is extracted
 
@@ -150,32 +150,22 @@
 **Agent Router:**
 - Location: `.github/workflows/agent-router.yml`
 - Triggers: any `issue_comment[created]`, `discussion_comment[created]`, or `discussion[created]` (single entrypoint for comment-shaped triggers, one run per event; discussion payloads route through the dedicated `route_discussion` sibling job)
-- Responsibilities: Parse once via `route-comment.sh`, enforce the `OPEN_TRIGGERING` gate on routed comments and discussions (collaborators + trusted roster when off), dispatch exactly the matching agent workflow(s); log the decision to the step summary; compound comments dispatch all matches in parallel; a failing dispatch fails the run so the miss is visible; the discussion sibling job reuses the same script and gates but dispatches `bot-reply.yml` only
+- Responsibilities: Parse once via `route-comment.sh`, enforce the `OPEN_TRIGGERING` gate on routed comments and discussions (collaborators + trusted roster when off), dispatch exactly the matching agent workflow(s); log the decision to the step summary; compound comments dispatch all matches in parallel; a failing dispatch fails the run so the miss is visible; the discussion sibling job reuses the same script and gates but dispatches `thread-turn.yml` only
 
 **PR Review Trigger (stub):**
 - Location: `.github/workflows/pr-review-trigger.yml`
 - Triggers: PR events (runs from the PR's **base branch**: the only privileged-adjacent execution that does not happen on `main`)
-- Responsibilities: Zero-secret review-wanted decision + pending merge-blocker status; dispatches `pr-review.yml` only when a review is wanted
+- Responsibilities: Zero-secret review-wanted decision + pending merge-blocker status; dispatches `thread-turn.yml` only when a review is wanted (`reason=review|sync|review_requested`); draft PRs are reviewed only when `REVIEW_DRAFT_PRS=true`
 
-**PR Review:**
-- Location: `.github/workflows/pr-review.yml`
-- Triggers: `workflow_dispatch` only (router / stub / manual); `pull_request*` triggers are banned; an explicit never-matching `push` trigger (`branches-ignore: ["**"]`) suppresses phantom push runs (actions/runner#4001)
-- Responsibilities: Full review pipeline, scrub, context, kit, assembled prompt, OpenCode session, footer verification/repair, verdict posting; per-PR concurrency group serializes auto + manual reviews
-
-**Bot Reply on Mention:**
-- Location: `.github/workflows/bot-reply.yml`
-- Triggers: dispatch only (router, manual)
-- Responsibilities: The general agent, conversations, investigations, on-demand reviews (via the review kit), contributor strategy (branch → implement → self-review → PR, never touching `.github/workflows`), repository management including issue hierarchy (sub-issues, blocked-by; `link-issue.sh` writes, `issue-hierarchy.sh` renders the `[issue_hierarchy]` context block every issue/PR lane carries); strategy instruction sets load on demand. Under a maintainer's merge order the session ends through the merge endpoint (`/tmp/instructions/merge.md`, home only): the agent's own approving review at the final head, the compliance status read (it may start the check through `run-compliance.sh`, never perform it), then `gh pr merge --match-head-commit`, never `--admin`. The `threadType` input selects the thread kind: `issue` (default), `discussion` (mention in a discussion comment), `discussion-new` (mention in a new discussion's body) — discussion mode is all-GraphQL (one fetch resolves trigger + budgeted context; posting via `addDiscussionComment`; reactions on GraphQL node ids), replies anchor to the owning top-level comment node (the API refuses a reply anchored inside an existing thread), and discussion runs carry a `disc-` concurrency prefix since discussion numbers are a separate counter from issues. Home only — foreign-repo sessions dispatch `bot-reply-guest.yml` instead
+**Thread Agent (one session per thread):**
+- Location: `.github/workflows/thread-turn.yml`
+- Triggers: `issues[opened]`; dispatch from the router (mentions), the stub (PR lifecycle), the review-comment signal/bridge; an explicit never-matching `push` trigger suppresses phantom runs
+- Responsibilities: The single generalist for every non-compliance job on an issue, PR or discussion: triage on open, review on the PR lifecycle, on-demand reviews of any PR (kit), conversations, investigations, contributor work, repository management, and a maintainer's merge order (own APPROVE at the final head, compliance status via `run-compliance.sh`, `gh pr merge --match-head-commit`, no `--admin`). One persistent session per thread, lane `thread`, key `pr-N|issue-N|disc-N`; the newest family archive is imported (workflow envelope), the carried cursor drives the delta, a missing/unusable archive warns and runs full. The system channel is a static standing-orders file (`thread-system`: brief, identity, rules, the generalist mission, the operating model, installed skills) added to opencode `instructions`; the user channel is the turn: thread identity, every summon since the last turn with its reason, the generated timeline, and the keep-folder listing. `/tmp/mirrobot-context/turn.md` is the full snapshot; `/tmp/mirrobot-keep/` is carried in the archive (capped); everything else is rebuilt each turn. Instruction packs (review, manage, investigate, contribute, cross-repo, merge) and the review kit are files under `/tmp` the agent reads on demand. One concurrency group per thread across every entry path, `cancel-in-progress: false`. Review footers are verified/repaired after PR turns. Foreign-repo work stays in `bot-reply-guest.yml`
 
 **Guest Bot Reply:**
 - Location: `.github/workflows/bot-reply-guest.yml`
 - Triggers: dispatch only (the Mention Poller's gauntlet; manual); never `pull_request*`, and an explicit never-matching `push` trigger suppresses phantom runs
 - Responsibilities: The guest lane — agent sessions in **foreign** repositories, natively guest so no home-mode conditional can leak. It assembles from `/tmp` trusted artifacts staged **before** the foreign checkout replaces the workspace (assembler, scrub, kit, reactions, share filter, `bot-config.sh`), carries its own `security-brief-guest.md` and `bot-reply-guest` manifest (the `mission-guest` monolith plus the universal parts), runs the review kit with `KIT_REPO="$TARGET_REPO"`, points `gh`/`GH_REPO` at the summoned repo, checks out the foreign tree at an API-recorded SHA (PR head, else default-branch HEAD — never a moving ref; a fetch failure is loud), and runs the scrub `--foreign` (nothing abroad is auto-load-trusted; the removal count feeds `SCRUB_REMOVALS_SUMMARY`). The `threadType` input selects `issue` (default), `discussion`, or `discussion-new`; every signal is re-fetched and re-verified from the foreign repo's APIs — the poller's decision is never trusted on its own
-
-**Issue Analysis:**
-- Location: `.github/workflows/issue-comment.yml`
-- Triggers: `issues[opened]` (plus manual `workflow_dispatch`)
-- Responsibilities: Open-ended triage (classify, fast duplicate pass with linked-PR harvesting, root-cause trace, neutral judgment, the six-step worth-it analysis ending in a worth-it verdict); grades every issue (severity, value, risk, each with its reason) and applies labels only from the repository's live set, rendered into the prompt by `render-labels.sh` and grouped by the `.github/labels.txt` classes; the prompt explains ideas and never names a label, so another label set works unchanged; never creates a label; no fixed report shape
 
 **Compliance Check / Compliance Gate:**
 - Location: `.github/workflows/compliance-check.yml`, `.github/workflows/compliance-gate.yml`
