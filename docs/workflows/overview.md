@@ -34,3 +34,5 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
 - **Merge orders**: a maintainer's explicit order to merge a PR ends through the merge endpoint (`/tmp/instructions/merge.md`): the agent's own approving review at the final head, the compliance status read (it may start the check with `/tmp/post/run-compliance.sh`, the one dispatch an agent session is allowed), then a merge pinned to that head. It never merges on its own initiative and never bypasses the ruleset.
 - **Live check (temporary):** this PR exercises the stateful compliance lane and the automatic Magic Context staging (archive round-trip, standing orders, exception provenance). Safe to close.
+
+Delta check line for the live state test.
