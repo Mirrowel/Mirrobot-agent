@@ -67,7 +67,9 @@ missing, expired or unusable archive runs a full-context turn and says so in
 the summary.
 
 The workspace, `/tmp` and every checkout are rebuilt each turn. Only the keep
-folder survives, and the standing orders say so.
+folder survives, and the standing orders say so. For example, a repro script a
+turn wants to reuse is written under `/tmp/mirrobot-keep/` and appears in the
+next turn's keep-folder listing.
 
 ## Concurrency
 
@@ -98,6 +100,3 @@ summons, `compliance-check` covers the auditor.
 - [../../ARCHITECTURE.md](../../ARCHITECTURE.md) for the prompts, posting
   toolkit and artifact contracts.
 - [compliance-check.md](compliance-check.md) for the separate auditor.
-
-For example, a repro script a turn wants to reuse is written under
-`/tmp/mirrobot-keep/` and is listed in the next turn.
