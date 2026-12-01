@@ -39,15 +39,21 @@ between turns; the rules arrive on every request and survive compaction.
 
 **The turn message** (user prompt, generated per turn):
 
-1. the thread identity;
-2. **requests**: every summon found since the last turn, plus the dispatched
-   trigger with its reason (opened, sync, review requested, mention, inline,
-   triage);
+1. the thread identity and **who is asking**: the requester's GitHub
+   association and trust line. It rides the turn because the system prompt is
+   not visible to a person reading a shared session; the same fact also rides
+   the security brief;
+2. **requests**: every summon found since the last turn, with its comment id
+   and text, plus the dispatched trigger with its reason (opened, sync, review
+   requested, mention, inline, triage). Queued summons that arrived while the
+   previous turn ran are listed too;
 3. **what changed since your last turn** (or the thread from the beginning on
    the session's first turn): commits, comments, edits, deletions, reviews,
-   inline threads, metadata, labels and events. The agent's own posts are
-   omitted (compliance reports are kept); AI reviewer summaries are collapsed;
-   every body is capped;
+   inline threads, metadata, labels and events. The triggering comment is
+   marked in place ("the request above") instead of repeated; the agent's own
+   posts are omitted (compliance reports are kept); AI reviewer summaries are
+   collapsed; long threads are read newest-first with a truncation note;
+   every body is capped and every list is bounded;
 4. the keep-folder listing, when it has files.
 
 The full snapshot of the thread is written to

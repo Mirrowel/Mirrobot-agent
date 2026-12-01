@@ -85,6 +85,8 @@ jobs:
   turn:
     if: (github.event_name == 'issues' || github.event_name == 'workflow_dispatch') && vars.AGENT_PAUSED != 'true'
     runs-on: ubuntu-latest
+    # A hung agent must not hold the thread's queue for the platform maximum.
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: write
@@ -383,6 +385,32 @@ jobs:
             bash .github/scripts/react.sh start issue "$THREAD_NUMBER"
           fi
 
+      - name: Clear pending bot reviews
+        # A pending review left by a crashed run wedges every later review
+        # submission on the PR (422). Review turns clear ours first.
+        if: >-
+          steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
+          && (env.TURN_REASON == 'review' || env.TURN_REASON == 'sync' || env.TURN_REASON == 'review_requested')
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: |
+          set -uo pipefail
+          pending=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${THREAD_NUMBER}/reviews" --paginate --slurp \
+            | jq -r --argjson bots "$BOT_NAMES_JSON" 'add | .[]? | select((.state // "") == "PENDING" and (((.user.login // "" | ascii_downcase) as $login | $bots | index($login)))) | .id' \
+            | sort -u)
+          if [ -z "$pending" ]; then
+            echo "No pending bot reviews to clear."
+            exit 0
+          fi
+          while IFS= read -r review_id; do
+            [ -z "$review_id" ] && continue
+            if gh api --method DELETE "repos/${GITHUB_REPOSITORY}/pulls/${THREAD_NUMBER}/reviews/${review_id}"; then
+              echo "Cleared pending review ${review_id}"
+            else
+              echo "::warning::Failed to clear pending review ${review_id}"
+            fi
+          done <<< "$pending"
+
       # --- state -----------------------------------------------------------
       - name: Stage state tooling
         if: steps.validate.outputs.should_proceed == 'true'
@@ -493,6 +521,12 @@ jobs:
           SKILLS_ENVSUBST="$IVARS" bash /tmp/assemble-prompt.sh agentlib-manage | envsubst "$IVARS" > /tmp/instructions/manage.md
           bash /tmp/assemble-prompt.sh agentlib-cross-repo   | envsubst "$IVARS" > /tmp/instructions/cross-repo.md
           bash /tmp/assemble-prompt.sh agentlib-merge        | envsubst "$IVARS" > /tmp/instructions/merge.md
+          if [ "$THREAD_TYPE" = "discussion" ]; then
+            # The pack's issue/PR commands do not address a Discussion; keep
+            # the file (the catalog lists it) but make the mismatch explicit.
+            { echo "> NOTE: this turn is on a Discussion. The issue and PR commands below do not apply here; reply and edit through the mirrobot-discussions skill, anchoring replies to the discussion/comment node ids."; echo; cat /tmp/instructions/manage.md; } > /tmp/instructions/manage.md.tmp
+            mv /tmp/instructions/manage.md.tmp /tmp/instructions/manage.md
+          fi
           ls -la /tmp/instructions/
 
       - name: Stash local action for the post phase
@@ -563,7 +597,7 @@ jobs:
           cid_note=""
           [ -n "${COMMENT_ID:-}" ] && cid_note=" [id ${COMMENT_ID}]"
           case "$REASON" in
-            triage) line="Issue #${THREAD_NUMBER} opened by @${ACTOR}. Triage it: understand it, label it, and say what happens next." ;;
+            triage) line="Issue #${THREAD_NUMBER} opened by @${ACTOR}. Triage it the way this repository expects: work out what kind of issue it is (bug, feature, question, docs, chore, or a bare wish), run the duplicate and related-work pass (read the linked and cross-referenced threads), trace the cause when it is a real bug, judge whether the proposal is worth doing on its merits and against alternatives, then grade severity (if something is broken), value and risk, each with a reason, and apply the matching labels from the live palette. Reply with a clear, honest report and a concrete next step. The step-by-step triage method is in /tmp/instructions/manage.md: load it first." ;;
             review)
               case "${TRIGGER_EVENT:-}" in
                 ready_for_review) what="was marked ready for review" ;;
@@ -574,7 +608,7 @@ jobs:
             sync) line="New commits were pushed to PR #${THREAD_NUMBER} (head ${short:-unknown}), and 'Agent Monitored' is applied, so this is an automatic re-review." ;;
             review_requested) line="@${ACTOR} requested a review from you on PR #${THREAD_NUMBER}." ;;
             review_comment) line="@${ACTOR} mentioned you in an inline review comment${cid_note} at ${WHERE:-an unknown line} on PR #${THREAD_NUMBER}: \"${body}\"" ;;
-            discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you: \"${body}\"" ;;
+            discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you. Read it (the full body is in the timeline below) and respond in the discussion." ;;
             *) line="@${ACTOR} mentioned you in a comment${cid_note} on ${THREAD_KEY}: \"${body}\"" ;;
           esac
           jq -n --arg line "$line" --arg cid "${COMMENT_ID:-}" --arg body "$body" \
@@ -668,8 +702,9 @@ jobs:
             envsubst "$VARS" < /tmp/mirrobot-context/so.tpl; } > /tmp/mirrobot/standing-orders.md
           SKILLS_INSTALL=0 bash /tmp/assemble-prompt.sh --user thread-turn > /tmp/mirrobot-context/identity.tpl
           export THREAD_IDENTITY=$(cat /tmp/mirrobot-context/identity.txt 2>/dev/null || echo "")
+          export REQUESTER_CONTEXT="${REQUESTER_CONTEXT:-Requester: unknown (not resolved for this turn).}"
           {
-            envsubst '$THREAD_IDENTITY' < /tmp/mirrobot-context/identity.tpl
+            envsubst '$THREAD_IDENTITY $REQUESTER_CONTEXT' < /tmp/mirrobot-context/identity.tpl
             echo
             cat /tmp/mirrobot-context/requests.md 2>/dev/null || true
             echo
@@ -735,11 +770,12 @@ jobs:
           EXPECTED_TAG='<!-- mirrobot:review -->'
           MAX_RETRIES=3; RETRY_DELAY=5; latest=''
           for ((i=1; i<=MAX_RETRIES; i++)); do
-            if ! reviews=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${THREAD_NUMBER}/reviews" --paginate); then
+            if ! reviews=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${THREAD_NUMBER}/reviews" --paginate --slurp); then
               echo "::warning::Failed to fetch reviews on attempt $i"; sleep $RETRY_DELAY; continue
             fi
             latest=$(echo "$reviews" | jq -c --argjson bots "$BOT_NAMES_JSON" --arg cutoff "$RUN_STARTED" '
-              map(select((.user.login // "" | ascii_downcase) as $u | $bots | index($u)))
+              add
+              | map(select((.user.login // "" | ascii_downcase) as $u | $bots | index($u)))
               | map(select(.submitted_at != null and .submitted_at > $cutoff))
               | sort_by(.submitted_at) | last
               | if . == null then null else {id: .id, body: (.body // "")} end')
@@ -804,7 +840,10 @@ jobs:
 
       - name: Passive session export (encrypted archive)
         id: export
-        if: always() && vars.OPENSHARE_PASSIVE != 'false'
+        # A turn that never started has no session: exporting would only add
+        # a failure block to the summary. A turn that ran and failed still
+        # archives (the session moved), with its cursor withheld.
+        if: always() && steps.validate.outputs.should_proceed == 'true' && steps.turn.outcome != 'skipped' && vars.OPENSHARE_PASSIVE != 'false'
         continue-on-error: true
         env:
           SESSION_ARTIFACT_PUBKEY: ${{ secrets.SESSION_ARTIFACT_PUBKEY }}
@@ -833,8 +872,13 @@ jobs:
             --url-file "${OPENSHARE_URL_FILE:-}" "${state_args[@]}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
+          ENVELOPE=$(sed -n 's/^STATE_ENVELOPE=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
+          echo "state_envelope=$ENVELOPE" >> "$GITHUB_OUTPUT"
+          if [ "$ENVELOPE" != "true" ]; then
+            echo "::warning::Session archive has no workflow envelope (SESSION_STATE_KEY missing); it cannot resume and superseded archives are kept."
+          fi
 
       - name: Upload session archive
         id: upload
@@ -848,9 +892,12 @@ jobs:
           if-no-files-found: ignore
 
       - name: Prune superseded state archives
-        # Never prune unless THIS run's archive landed: deleting the prior
-        # state after a failed upload would lose the thread's only copy.
-        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.upload.outcome == 'success'
+        # Never prune unless THIS run's archive landed AND it can resume;
+        # deleting the prior state after a failed upload would lose the
+        # thread's only copy.
+        if: >-
+          always() && vars.OPENSHARE_PASSIVE != 'false'
+          && steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -871,7 +918,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Share link summary
-        if: always() && vars.OPENSHARE_PASSIVE != 'false'
+        if: always() && steps.validate.outputs.should_proceed == 'true' && vars.OPENSHARE_PASSIVE != 'false'
         run: |
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
           if [ -s "$TMP_DIR/session-export-error.txt" ]; then
@@ -905,8 +952,6 @@ jobs:
         run: |
           if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             bash /tmp/react.sh success review-comment "$COMMENT_ID"
-          elif [ "$THREAD_TYPE" = "discussion" ] && [ -n "${COMMENT_ID:-}" ]; then
-            bash /tmp/react.sh success discussion "$REACTION_SUBJECT_NODE"
           elif [ "$THREAD_TYPE" = "discussion" ]; then
             bash /tmp/react.sh success discussion "$REACTION_SUBJECT_NODE"
           elif [ -n "${COMMENT_ID:-}" ]; then
