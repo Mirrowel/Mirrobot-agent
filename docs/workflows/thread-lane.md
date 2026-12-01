@@ -27,6 +27,12 @@ Draft PRs are reviewed on creation only when the `REVIEW_DRAFT_PRS` repository
 variable is `true`; the default is non-draft only. Pushes are re-reviewed only
 on PRs carrying the `Agent Monitored` label, exactly as before.
 
+The inline review-comment signal runs from the PR's merge commit, as GitHub
+defines for `pull_request_review_comment`. A PR with merge conflicts has no
+merge commit, so an inline mention there does not fire the signal until the
+branch is mergeable again; it is handled once the conflict is resolved (or by
+a manual dispatch).
+
 ## What the agent receives
 
 **Standing orders** (system prompt, the same rules for every home turn; the
