@@ -39,15 +39,25 @@ between turns; the rules arrive on every request and survive compaction.
 
 **The turn message** (user prompt, generated per turn):
 
-1. the thread identity;
-2. **requests**: every summon found since the last turn, plus the dispatched
+1. the thread identity and **who is asking**: the requester's GitHub
+   association and trust line. It rides the turn because the system prompt is
+   not visible to a person reading a shared session; the same fact also rides
+   the security brief;
+2. **requests**: every summon found since the last turn, with its comment id,
+   its author's repository association and its full text, plus the dispatched
    trigger with its reason (opened, sync, review requested, mention, inline,
-   triage);
+   triage). Queued summons that arrived while the previous turn ran are listed
+   too. The archive records which request ids a turn actually showed, so a
+   summon that was capped or filtered out is not mistaken for a handled one;
 3. **what changed since your last turn** (or the thread from the beginning on
    the session's first turn): commits, comments, edits, deletions, reviews,
-   inline threads, metadata, labels and events. The agent's own posts are
-   omitted (compliance reports are kept); AI reviewer summaries are collapsed;
-   every body is capped;
+   inline threads, metadata, labels and events. The triggering comment is
+   marked in place ("the request above") instead of repeated; the agent's own
+   posts are omitted (compliance reports are kept); AI reviewer summaries are
+   collapsed; long threads are read from their newest pages (the resource's
+   comment count locates the last page) with a note on what was left out, and
+   deletions outside the fetched window are not claimed; every body is capped
+   and every list is bounded;
 4. the keep-folder listing, when it has files.
 
 The full snapshot of the thread is written to
@@ -78,7 +88,9 @@ Every entry path lands in one group per thread (`thread-pr-25`,
 queue and run one after another. The next turn's timeline covers everything
 that happened, and the requests section lists every summon with its comment id
 and text, so a turn that arrives late still has the summons that queued behind
-it. Compliance keeps its own group and session.
+it. A summon that a completed turn already listed is a no-op when its own
+dispatch arrives later (an edited summon is not a duplicate); the run ends with
+a notice instead of a second answer. Compliance keeps its own group and session.
 
 ## Commands
 

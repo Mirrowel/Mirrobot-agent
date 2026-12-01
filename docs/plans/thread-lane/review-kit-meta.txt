@@ -1,0 +1,10 @@
+pr: 28
+repo: Mirrowel/Mirrobot-agent
+review_type: FOLLOW-UP
+first_review: false
+head: ef11c2ae245a865d04e0f4ccef7236337b204b1e
+last_reviewed: ef11c2ae245a865d04e0f4ccef7236337b204b1e
+full_diff: /tmp/kit/28/full_diff.patch
+incremental_diff: /tmp/kit/28/incremental_diff.patch
+base: main
+author: Mirrowel

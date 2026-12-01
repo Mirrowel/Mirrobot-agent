@@ -1286,7 +1286,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
   row yes "openshare: $wf has the passive export step" "$(grep -q 'Passive session export (encrypted archive)' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passive runs always()"      "$(grep -A6 'Passive session export' "$WFF" | grep -q 'if: always()' && echo yes || echo no)"
   row yes "openshare: $wf passive respects the toggle" "$(grep -q "OPENSHARE_PASSIVE != 'false'" "$WFF" && echo yes || echo no)"
-  row yes "openshare: $wf passive uses --url-file"    "$(grep -A30 'Passive session export' "$WFF" | grep -q -- '--url-file' && ! grep -A30 'Passive session export' "$WFF" | grep -q -- '--live-url' && echo yes || echo no)"
+  row yes "openshare: $wf passive uses --url-file"    "$(grep -A45 'Passive session export' "$WFF" | grep -q -- '--url-file' && ! grep -A45 'Passive session export' "$WFF" | grep -q -- '--live-url' && echo yes || echo no)"
   row yes "openshare: $wf passive passes bundle env"  "$(grep -q 'OPENSHARE_BUNDLE_URL: \${{ vars.OPENSHARE_BUNDLE_URL' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf passive passes the cfg secret" "$(grep -q 'OPENSHARE_CONFIG: \${{ secrets.OPENSHARE_CONFIG_JSON }}' "$WFF" && echo yes || echo no)"
   row yes "openshare: $wf bundle-url input wired"     "$(grep -q 'openshare-bundle-url: \${{ vars.OPENSHARE_BUNDLE_URL' "$WFF" && echo yes || echo no)"
@@ -1316,6 +1316,20 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf serializes per thread without cancelling" "$(grep -q 'cancel-in-progress: false' "$WFF" && grep -q 'thread-' "$WFF" && echo yes || echo no)"
     row yes "state: $wf verifies review footers"          "$(grep -q 'Verify review footers' "$WFF" && grep -q 'EXPECTED_TAG=.<!-- mirrobot:review -->' "$WFF" && echo yes || echo no)"
     row yes "state: the footer verifier is review-turn only" "$(grep -q "TURN_REASON == 'review' || env.TURN_REASON == 'sync'" "$WFF" && echo yes || echo no)"
+    row yes "state: the footer verifier reads every review page" "$(grep -A4 'reviews=\$(gh api' "$WFF" | grep -q -- '--paginate --slurp' && echo yes || echo no)"
+    row yes "state: the turn prompt carries the requester line" "$(grep -q "envsubst '\$THREAD_IDENTITY \$REQUESTER_CONTEXT'" "$WFF" && echo yes || echo no)"
+    row yes "prompt: the thread identity part is explicit" "$(grep -q 'You are the agent in this thread' "$SCRIPT_DIR/../../.github/prompts/parts/thread-identity.md" && grep -q 'WHO IS ASKING' "$SCRIPT_DIR/../../.github/prompts/parts/thread-identity.md" && echo yes || echo no)"
+    row yes "prompt: triage carries its mission"           "$(grep -q 'Triage it the way this repository expects' "$WFF" && echo yes || echo no)"
+    row yes "prompt: discussions get the manage-pack guard" "$(grep -q 'this turn is on a Discussion' "$WFF" && echo yes || echo no)"
+    row yes "state: prune requires a resumable archive"    "$(grep -q "steps.export.outputs.state_envelope == 'true'" "$WFF" && echo yes || echo no)"
+    row yes "state: a turn that never ran does not export" "$(grep -q "steps.turn.outcome != 'skipped'" "$WFF" && echo yes || echo no)"
+    row yes "state: PR review turns clear pending reviews" "$(grep -q 'Clear pending bot reviews' "$WFF" && echo yes || echo no)"
+    row yes "state: the turn has a timeout"                "$(grep -q 'timeout-minutes:' "$WFF" && echo yes || echo no)"
+    row yes "state: untrusted fields are one-lined before env writes" "$(grep -q 'oneline() { printf' "$WFF" && grep -q 'where=$(oneline' "$WFF" && echo yes || echo no)"
+    row yes "state: no discussion title is written to the env" "$( ! grep -q 'DISCUSSION_TITLE=' "$WFF" && echo yes || echo no)"
+    row yes "state: the job token can read discussions"     "$(grep -q 'discussions: read' "$WFF" && echo yes || echo no)"
+    row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
+    row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
     row yes "state: $wf copies the state tool"          "$(grep -q 'cp .github/scripts/session-state.py /tmp/session-state.py' "$WFF" && echo yes || echo no)"
     row yes "state: $wf restores the previous session"  "$(grep -q 'Restore compliance session state' "$WFF" && grep -q 'session-state.py fetch' "$WFF" && echo yes || echo no)"
@@ -1655,7 +1669,7 @@ check "bootstrap: seeds AGENT_PAUSED default"      yes "$(grep -q '\[AGENT_PAUSE
 # GitHub variables reject empty values (live-verified 422) - empty-default
 # variables must NOT be seeded (absence is the empty state for consumers).
 check "bootstrap: no empty-value seeds (422 trap)"  no  "$(grep -q '\]="\""' "$BOOT" && echo yes || echo no)"
-check "bootstrap: models template prefilled"       yes "$(grep -q '{\"pr-review\":{\"model\":\"\",\"fast\":\"\"}' "$BOOT" && echo yes || echo no)"
+check "bootstrap: models template prefilled"       yes "$(grep -q '{\"thread-turn\":{\"model\":\"\",\"fast\":\"\"}' "$BOOT" && echo yes || echo no)"
 check "bootstrap: exists-check never overwrites"   yes "$(grep -q 'actions/variables/\$name' "$BOOT" && grep -q 'continue' "$BOOT" && echo yes || echo no)"
 # State-silence: no per-variable outcome lines anywhere in the seed step.
 check "bootstrap: no per-variable outcome logs"    no  "$(grep -E 'echo .*(created|already exists|skipping)' "$BOOT" | grep -v 'Bootstrap complete' | grep -q . && echo yes || echo no)"
@@ -3714,7 +3728,7 @@ thread_lane_section() {
   local T="$WORK/thread-lane" out
   mkdir -p "$T"
   cat > "$T/probe.py" <<'PROBE'
-import base64, importlib.util, json, os, pathlib, sys, tempfile
+import base64, importlib.util, json, os, pathlib, re, sys, tempfile
 
 root = pathlib.Path(os.environ["REPO_ROOT"])
 def load(name, path):
@@ -3762,10 +3776,33 @@ emit("own compliance report kept", "yes" if "compliance report body" in delta el
 emit("new human comment present", "yes" if "an edited thought" in delta else "no")
 emit("edit carries the current text", "yes" if "Edited comments" in delta else "no")
 reqs = tc.collect_requests("pr", data, old_cursor, ident)
-emit("requests list every summon", "yes" if sum("mentioned you" in r for r in reqs) == 1 else "no")
+emit("requests list every summon", "yes" if sum("mentioned you" in r["line"] for r in reqs) == 1 else "no")
 full = tc.render_full("pr", data, ident)
 emit("full render keeps the agent's history", "yes" if "my own reply" in full else "no")
 emit("full render starts from the thread", "yes" if full.startswith("# THREAD FROM THE BEGINNING") else "no")
+delta_skip, _ = tc.render_delta("pr", "o/r", data, old_cursor, "new", ident, skip_comments={"5"})
+emit("the trigger comment is a pointer, not a copy", "yes" if "(the request above)" in delta_skip and "second request" not in delta_skip else "no")
+emit("a quoted mention is not a summon", "no" if ident.mentions("> @mirrobot-agent quoted") else "yes")
+emit("a fenced mention is not a summon", "no" if ident.mentions("```\n@mirrobot-agent\n```") else "yes")
+emit("a plain mention is a summon", "yes" if ident.mentions("please @mirrobot-agent look") else "no")
+emit("committed events render nothing", "yes" if tc.event_line({"event": "committed"}) is None else "no")
+xref = tc.event_line({"event": "cross-referenced", "source": {"issue": {"number": 9, "title": "T"}}}) or ""
+emit("cross-references render", "yes" if "cross-referenced from issue #9" in xref else "no")
+
+orig_gh_json = tc.gh_json
+paths = []
+def fake_comments(*a, **k):
+    path = a[1]
+    paths.append(path)
+    page = int(re.search(r"[?&]page=(\d+)", path).group(1))
+    start = (page - 1) * 100 + 1
+    end = min(page * 100, 150)
+    return [{"id": i} for i in range(start, end + 1)]
+tc.gh_json = fake_comments
+window, truncated, total = tc.fetch_newest_comments("repos/o/r/issues/1/comments", 150, 3)
+emit("the newest comments window keeps the tail", "yes" if [x["id"] for x in window] == [148, 149, 150] and truncated and total == 150 else "no")
+emit("the comments window pages by 100", "yes" if paths and all("per_page=100" in p for p in paths) else "no")
+tc.gh_json = orig_gh_json
 
 disc = {"number": 9, "title": "D", "body": "dbody", "closed": False,
         "author": {"login": "dev"}, "category": {"name": "General"},
@@ -3775,14 +3812,28 @@ dcomments = [
      "createdAt": "t1", "updatedAt": "t1", "body": "@mirrobot hello"},
     {"id": "c2", "databaseId": 102, "author": {"login": "mirrobot-agent"},
      "createdAt": "t2", "updatedAt": "t2", "body": "own discussion reply"}]
+dcomments[0]["replies"] = {"totalCount": 1, "nodes": [
+    {"id": "r1", "databaseId": 103, "author": {"login": "dev"},
+     "createdAt": "t3", "updatedAt": "t3", "body": "@mirrobot-agent nested follow-up"}]}
 ddata = {"discussion": disc, "comments": dcomments}
 dcursor = {"v": 1, "kind": "discussion", "ts": "2026-01-01T00:00:00Z",
            "title": "D", "body_h": tc.sha16("dbody"), "labels": [], "state": "open",
            "comments": {}, "timeline": 0}
 ddelta, _ = tc.render_discussion_delta(ddata, dcursor, ident)
 emit("discussion own reply excluded", "yes" if "own discussion reply" not in ddelta else "no")
+emit("discussion replies keep their anchor", "yes" if "(reply to" in ddelta else "no")
 dreqs = tc.collect_requests("discussion", ddata, dcursor, ident)
 emit("discussion new reply detected", "yes" if ddelta else "no")
+full_d = tc.render_full("discussion", ddata, ident, skip_comments={"103"})
+emit("a summoned discussion reply is a pointer", "yes" if "(the request above)" in full_d and "nested follow-up" not in full_d else "no")
+emit("a consumed trigger is detected", "yes" if tc.trigger_already_seen("pr", data, old_cursor, "1") else "no")
+emit("an edited trigger is not consumed", "yes" if not tc.trigger_already_seen("pr", data, old_cursor, "4") else "no")
+req_cursor = dict(old_cursor)
+req_cursor["requests"] = {"1": old_cursor["comments"]["1"]["u"]}
+emit("a shown request is consumed", "yes" if tc.trigger_already_seen("pr", data, req_cursor, "1") else "no")
+capped_cursor = dict(old_cursor)
+capped_cursor["requests"] = {}
+emit("a capped request is not consumed", "yes" if not tc.trigger_already_seen("pr", data, capped_cursor, "1") else "no")
 
 with tempfile.TemporaryDirectory() as kd, tempfile.TemporaryDirectory() as rd:
     kp = pathlib.Path(kd)

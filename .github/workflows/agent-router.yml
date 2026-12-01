@@ -135,7 +135,7 @@ jobs:
             esac
             if [ "$authorized" = "no" ] && [ -n "$TRUSTED_USERS" ]; then
               author_check=$(printf '%s' "$TRUSTED_USERS" | tr ',' '\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z')
-              if printf '%s\n' "$author_check" | grep -qxf "$author_lc"; then
+              if printf '%s\n' "$author_check" | grep -qxF "$author_lc"; then
                 authorized=yes
               fi
             fi
@@ -256,6 +256,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           COMMENT_ID: ${{ github.event.comment.id || '' }}
+          COMMENT_NODE: ${{ github.event.comment.node_id || '' }}
           COMMENT_BODY: ${{ github.event.comment.body || github.event.discussion.body }}
           COMMENT_AUTHOR: ${{ github.event.comment.user.login || github.event.discussion.user.login }}
           AUTHOR_ASSOC: ${{ github.event.comment.author_association || github.event.discussion.author_association || 'NONE' }}
@@ -294,9 +295,15 @@ jobs:
           if [ "$ROUTES" != "none" ] && [ "${OPEN_TRIGGERING}" != "true" ]; then
             assoc="$AUTHOR_ASSOC"
             if [ -z "$assoc" ] || [ "$assoc" = "NONE" ]; then
-              assoc=$(gh api graphql -f owner="$REPO_OWNER" -f name="$REPO_NAME" -F n="$THREAD_NUMBER" \
-                -f query='query($owner:String!,$name:String!,$n:Int!) { repository(owner:$owner,name:$name) { discussion(number:$n) { authorAssociation } } }' \
-                --jq '.data.repository.discussion.authorAssociation // "NONE"' 2>/dev/null || echo NONE)
+              # The gate is about WHO commented. Resolve the comment author's
+              # repository role; the discussion author is a different person.
+              perm=$(gh api "/repos/${GITHUB_REPOSITORY}/collaborators/${COMMENT_AUTHOR}/permission" \
+                --jq '.permission' 2>/dev/null || echo NONE)
+              case "$perm" in
+                admin) assoc=OWNER ;;
+                maintain|write|triage|read) assoc=COLLABORATOR ;;
+                *) assoc=NONE ;;
+              esac
             fi
             authorized=no
             case "$assoc" in
@@ -304,7 +311,7 @@ jobs:
             esac
             if [ "$authorized" = "no" ] && [ -n "$TRUSTED_USERS" ]; then
               author_check=$(printf '%s' "$TRUSTED_USERS" | tr ',' '\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z')
-              if printf '%s\n' "$author_check" | grep -qxf "$author_lc"; then
+              if printf '%s\n' "$author_check" | grep -qxF "$author_lc"; then
                 authorized=yes
               fi
             fi
@@ -357,7 +364,8 @@ jobs:
             echo "::notice::Routing to the thread agent (discussion #${THREAD_NUMBER}, comment #$COMMENT_ID)"
             if ! gh workflow run thread-turn.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
                  -f threadType=discussion -f threadNumber="$THREAD_NUMBER" \
-                 -f reason=mention -f commentId="$COMMENT_ID" -f actor="$COMMENT_AUTHOR"; then
+                 -f reason=mention -f commentId="$COMMENT_ID" \
+                 -f commentNode="${COMMENT_NODE:-}" -f actor="$COMMENT_AUTHOR"; then
               echo "::error::Failed to dispatch the thread agent for discussion #$THREAD_NUMBER"
               exit 1
             fi

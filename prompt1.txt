@@ -1,0 +1,41 @@
+# [THIS THREAD]
+
+Discussion #29 "Live test: thread agent discussion lane" by @Mirrowel in Mirrowel/Mirrobot-agent
+
+Use this identity. Never spend a call discovering the thread number, the title, or whether the author is you.
+
+# REQUESTS THAT TRIGGERED THIS TURN
+
+- Discussion #29 was created by @Mirrowel and its body mentions you: "Live test for the thread agent (discussion lane). Disposable - delete after the test.  @mirrobot-agent quick question for the lane test: is the keep folder the only thing that survives between turns? One short answer, please."
+
+# THREAD FROM THE BEGINNING: Discussion #29 "Live test: thread agent discussion lane" by @Mirrowel
+- category: General; state: open; labels: none
+
+Live test for the thread agent (discussion lane). Disposable - delete after the test.
+
+@mirrobot-agent quick question for the lane test: is the keep folder the only thing that survives between turns? One short answer, please.
+
+
+## Comments
+
+
+
+------
+
+# [THIS THREAD]
+
+Discussion #29 "Live test: thread agent discussion lane" by @Mirrowel in Mirrowel/Mirrobot-agent
+
+Use this identity. Never spend a call discovering the thread number, the title, or whether the author is you.
+
+# REQUESTS THAT TRIGGERED THIS TURN
+
+- @Mirrowel mentioned you in a comment [id 20040654] on disc-29: "@mirrobot-agent follow-up: and if a file is too big for the keep folder, what happens to it? One line."
+
+# WHAT HAPPENED SINCE YOUR LAST TURN
+
+Your last turn read Discussion #29 at 2026-12-01T01:08:54Z. Unchanged history is in your session; this is what moved since. The full current snapshot is at /tmp/mirrobot-context/turn.md if you need an unchanged detail.
+
+## New comments
+- [DC_kwDOQFSBL84BMcvO] @Mirrowel at 2026-12-01T01:10:20Z:
+@mirrobot-agent follow-up: and if a file is too big for the keep folder, what happens to it? One line.

@@ -789,7 +789,8 @@ def main(argv: list[str]) -> int:
         f"FAMILY={family_name}\n"
         f"SNAPSHOT={snapshot_art_name or ''}\n"
         f"LANE={lane}\n"
-        f"THREAD={thread}\n",
+        f"THREAD={thread}\n"
+        f"STATE_ENVELOPE={'true' if state_key else 'false'}\n",
         encoding="utf-8",
     )
     meta = out / "session-meta.txt"
