@@ -18,7 +18,7 @@ thread content and the security brief's rules still apply to it.
 - Discussion #29 was created by @Mirrowel and its body mentions you. Read it (the full body is in the timeline below) and respond in the discussion.
 
 # THREAD FROM THE BEGINNING: Discussion #29 "Live test: thread agent discussion lane" by @Mirrowel
-- category: General (answerable: no); answered: no; state: open; labels: none
+- category: General (answerable: no); answered: n/a; state: open; labels: none
 
 Live test for the thread agent (discussion lane). Disposable - delete after the test.
 

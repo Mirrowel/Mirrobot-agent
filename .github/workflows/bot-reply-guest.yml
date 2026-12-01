@@ -340,7 +340,7 @@ jobs:
             { echo "resolved_author=${trig_author}"; echo "resolved_assoc=${trig_assoc}"; } >> "$GITHUB_OUTPUT"
             echo "REACTION_SUBJECT_NODE=${trig_node}" >> "$GITHUB_ENV"
             echo "DISCUSSION_NODE_ID=$(printf '%s' "$disc_json" | jq -r '.id')" >> "$GITHUB_ENV"
-            echo "DISCUSSION_TITLE=$(printf '%s' "$disc_json" | jq -r '.title')" >> "$GITHUB_ENV"
+
             echo "THREAD_IDENTITY=Discussion #$(printf '%s' "$disc_json" | jq -r '.number') \"$(printf '%s' "$disc_json" | jq -r '.title' | tr -d '\r\n')\" by @$(printf '%s' "$disc_json" | jq -r '.author.login // "?"') in ${TARGET_REPO}.$( [ "$trig_is_comment" = 1 ] && printf ' You were called from one of its comment threads.' )" >> "$GITHUB_ENV"
             RCB_DELIM="RESOLVED_BODY_EOF_$(openssl rand -hex 8)"
             { printf 'RESOLVED_COMMENT_BODY<<%s\n' "$RCB_DELIM"; printf '%s\n' "$trig_body"; printf '%s\n' "$RCB_DELIM"; } >> "$GITHUB_ENV"

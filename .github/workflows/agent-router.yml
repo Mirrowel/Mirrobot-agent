@@ -256,6 +256,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           COMMENT_ID: ${{ github.event.comment.id || '' }}
+          COMMENT_NODE: ${{ github.event.comment.node_id || '' }}
           COMMENT_BODY: ${{ github.event.comment.body || github.event.discussion.body }}
           COMMENT_AUTHOR: ${{ github.event.comment.user.login || github.event.discussion.user.login }}
           AUTHOR_ASSOC: ${{ github.event.comment.author_association || github.event.discussion.author_association || 'NONE' }}
@@ -363,7 +364,8 @@ jobs:
             echo "::notice::Routing to the thread agent (discussion #${THREAD_NUMBER}, comment #$COMMENT_ID)"
             if ! gh workflow run thread-turn.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" \
                  -f threadType=discussion -f threadNumber="$THREAD_NUMBER" \
-                 -f reason=mention -f commentId="$COMMENT_ID" -f actor="$COMMENT_AUTHOR"; then
+                 -f reason=mention -f commentId="$COMMENT_ID" \
+                 -f commentNode="${COMMENT_NODE:-}" -f actor="$COMMENT_AUTHOR"; then
               echo "::error::Failed to dispatch the thread agent for discussion #$THREAD_NUMBER"
               exit 1
             fi

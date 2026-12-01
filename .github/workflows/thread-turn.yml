@@ -61,6 +61,11 @@ on:
         description: 'Triggering comment id (comment, discussion comment or inline review comment)'
         required: false
         type: string
+      commentNode:
+        description: 'Triggering discussion comment node id (handles replies outside the newest window)'
+        required: false
+        default: ''
+        type: string
       actor:
         description: 'Login that caused the trigger (for system events)'
         required: false
@@ -91,11 +96,13 @@ jobs:
       contents: read
       actions: write
       pull-requests: read
+      discussions: read
     env:
       THREAD_TYPE_INPUT: ${{ inputs.threadType || '' }}
       THREAD_NUMBER_INPUT: ${{ inputs.threadNumber || '' }}
       REASON_INPUT: ${{ inputs.reason || '' }}
       COMMENT_ID_INPUT: ${{ inputs.commentId || '' }}
+      COMMENT_NODE_INPUT: ${{ inputs.commentNode || '' }}
       ACTOR_INPUT: ${{ inputs.actor || '' }}
       EVENT_ACTION_INPUT: ${{ inputs.event || '' }}
       ISSUE_EVENT_NUMBER: ${{ github.event.issue.number || '' }}
@@ -220,6 +227,9 @@ jobs:
           # Trigger stems first: route-comment.sh below must use the same
           # configured words the router used, not the stock fallback.
           eval "$(bash .github/scripts/bot-config.sh --export)"
+          # Untrusted values (a review comment's path, a discussion title)
+          # must never carry a newline into GITHUB_ENV/GITHUB_OUTPUT.
+          oneline() { printf '%s' "$1" | tr -d '\r\n' | cut -c1-200; }
           proceed=true
           author="$TRIGGER_ACTOR"
           assoc="$RESOLVED_ASSOC"
@@ -236,14 +246,30 @@ jobs:
               author=$(printf '%s' "$rc" | jq -r '.user.login // empty')
               body=$(printf '%s' "$rc" | jq -r '.body // empty')
               assoc=$(printf '%s' "$rc" | jq -r '.author_association // "NONE"')
-              where=$(printf '%s' "$rc" | jq -r '"\(.path // "?"):\(.line // .original_line // "?")"')
-              at=$(printf '%s' "$rc" | jq -r '.created_at // ""')
-              node=$(printf '%s' "$rc" | jq -r '.node_id // ""')
+              where=$(oneline "$(printf '%s' "$rc" | jq -r '"\(.path // "?"):\(.line // .original_line // "?")"')")
+              at=$(oneline "$(printf '%s' "$rc" | jq -r '.created_at // ""')")
+              node=$(oneline "$(printf '%s' "$rc" | jq -r '.node_id // ""')")
               rc_thread=$(printf '%s' "$rc" | jq -r '.pull_request_url // ""' | sed -n 's:.*/pulls/\([0-9][0-9]*\)$:\1:p')
               [ "$rc_thread" = "$THREAD_NUMBER" ] || { echo "::notice::Review comment belongs to PR #${rc_thread}, not #${THREAD_NUMBER}."; proceed=false; }
             fi
           elif [ -n "${COMMENT_ID:-}" ] && [ "$THREAD_TYPE" = "discussion" ]; then
             owner="${GITHUB_REPOSITORY%%/*}"; name="${GITHUB_REPOSITORY##*/}"
+            direct=''
+            if [ -n "${COMMENT_NODE_INPUT:-}" ]; then
+              # The node id comes from the webhook payload: an old reply
+              # outside the newest-100 window can still be validated.
+              direct=$(gh api graphql -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { id databaseId body createdAt author{login} authorAssociation discussion{ id title } replyTo{ id } } } }' -f id="$COMMENT_NODE_INPUT" --jq '.data.node' 2>/dev/null) || direct=''
+            fi
+            if [ -n "$direct" ] && [ "$(printf '%s' "$direct" | jq -r '.id // empty')" != "" ]; then
+              author=$(printf '%s' "$direct" | jq -r '.author.login // empty')
+              body=$(printf '%s' "$direct" | jq -r '.body // empty')
+              assoc=$(printf '%s' "$direct" | jq -r '.authorAssociation // "NONE"')
+              node=$(oneline "$(printf '%s' "$direct" | jq -r '.id // empty')")
+              at=$(oneline "$(printf '%s' "$direct" | jq -r '.createdAt // ""')")
+              printf 'DISCUSSION_NODE_ID=%s\n' "$(oneline "$(printf '%s' "$direct" | jq -r '.discussion.id // empty')")" >> "$GITHUB_ENV"
+              printf 'DISCUSSION_REPLY_TO_NODE=%s\n' "$(oneline "$(printf '%s' "$direct" | jq -r '.replyTo.id // .id')")" >> "$GITHUB_ENV"
+              disc=''
+            else
             disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title author{login} comments(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt replies(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt }}} } } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
             trig=$(printf '%s' "${disc:-null}" | jq -c --arg id "$COMMENT_ID" '
               [ ((.comments.nodes // [])[] | {db: (.databaseId|tostring), node: .id, anchor: .id, at: (.createdAt // ""), author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}),
@@ -256,12 +282,12 @@ jobs:
               author=$(printf '%s' "$trig" | jq -r '.author')
               body=$(printf '%s' "$trig" | jq -r '.body')
               assoc=$(printf '%s' "$trig" | jq -r '.assoc')
-              node=$(printf '%s' "$trig" | jq -r '.node')
-              at=$(printf '%s' "$trig" | jq -r '.at // ""')
-              d_anchor=$(printf '%s' "$trig" | jq -r '.anchor // .node')
-              printf 'DISCUSSION_NODE_ID=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.id // empty')" >> "$GITHUB_ENV"
-              printf 'DISCUSSION_TITLE=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.title // empty')" >> "$GITHUB_ENV"
+              node=$(oneline "$(printf '%s' "$trig" | jq -r '.node')")
+              at=$(oneline "$(printf '%s' "$trig" | jq -r '.at // ""')")
+              d_anchor=$(oneline "$(printf '%s' "$trig" | jq -r '.anchor // .node')")
+              printf 'DISCUSSION_NODE_ID=%s\n' "$(oneline "$(printf '%s' "${disc:-null}" | jq -r '.id // empty')")" >> "$GITHUB_ENV"
               printf 'DISCUSSION_REPLY_TO_NODE=%s\n' "$d_anchor" >> "$GITHUB_ENV"
+            fi
             fi
           elif [ -n "${COMMENT_ID:-}" ]; then
             com=$(gh api "/repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" 2>/dev/null) || com=''
@@ -272,8 +298,8 @@ jobs:
               author=$(printf '%s' "$com" | jq -r '.user.login // empty')
               body=$(printf '%s' "$com" | jq -r '.body // empty')
               assoc=$(printf '%s' "$com" | jq -r '.author_association // "NONE"')
-              at=$(printf '%s' "$com" | jq -r '.created_at // ""')
-              node=$(printf '%s' "$com" | jq -r '.node_id // ""')
+              at=$(oneline "$(printf '%s' "$com" | jq -r '.created_at // ""')")
+              node=$(oneline "$(printf '%s' "$com" | jq -r '.node_id // ""')")
               com_thread=$(printf '%s' "$com" | jq -r '.issue_url // ""' | sed -n 's:.*/issues/\([0-9][0-9]*\)$:\1:p')
               [ "$com_thread" = "$THREAD_NUMBER" ] || { echo "::notice::Comment belongs to #${com_thread}, not #${THREAD_NUMBER}."; proceed=false; }
             fi
@@ -283,12 +309,11 @@ jobs:
             author=$(printf '%s' "${disc:-null}" | jq -r '.author.login // empty')
             body=$(printf '%s' "${disc:-null}" | jq -r '.body // empty')
             assoc=$(printf '%s' "${disc:-null}" | jq -r '.authorAssociation // "NONE"')
-            node=$(printf '%s' "${disc:-null}" | jq -r '.id // empty')
-            at=$(printf '%s' "${disc:-null}" | jq -r '.createdAt // empty')
+            node=$(oneline "$(printf '%s' "${disc:-null}" | jq -r '.id // empty')")
+            at=$(oneline "$(printf '%s' "${disc:-null}" | jq -r '.createdAt // empty')")
             [ -n "$author" ] || { echo "::notice::Discussion #${THREAD_NUMBER} is not readable."; proceed=false; }
             if [ -n "$node" ]; then
               printf 'DISCUSSION_NODE_ID=%s\n' "$node" >> "$GITHUB_ENV"
-              printf 'DISCUSSION_TITLE=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.title // empty')" >> "$GITHUB_ENV"
             fi
           fi
 
@@ -325,7 +350,6 @@ jobs:
             printf 'should_proceed=%s\n' "$proceed"
             printf 'resolved_author=%s\n' "$author"
             printf 'resolved_assoc=%s\n' "$assoc"
-            printf 'where=%s\n' "$where"
           } >> "$GITHUB_OUTPUT"
           if [ -n "$author" ]; then printf 'TRIGGER_ACTOR=%s\n' "$author" >> "$GITHUB_ENV"; fi
           if [ -n "$node" ]; then printf 'REACTION_SUBJECT_NODE=%s\n' "$node" >> "$GITHUB_ENV"; fi
@@ -375,24 +399,6 @@ jobs:
           openshare-bundle-url: ${{ vars.OPENSHARE_BUNDLE_URL || '' }}
           magic-context-config-json: ${{ secrets.MAGIC_CONTEXT_CONFIG_JSON }}
           standing-orders-path: /tmp/mirrobot/standing-orders.md
-
-      - name: Lifecycle reaction (start)
-        # Eyes on the summon, transitioned by the terminal steps below.
-        # Runs from the default-branch checkout, before the PR-head checkout.
-        if: steps.validate.outputs.should_proceed == 'true'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.setup.outputs.token }}
-        run: |
-          if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
-            bash .github/scripts/react.sh start review-comment "$COMMENT_ID"
-          elif [ "$THREAD_TYPE" = "discussion" ]; then
-            bash .github/scripts/react.sh start discussion "$REACTION_SUBJECT_NODE"
-          elif [ -n "${COMMENT_ID:-}" ]; then
-            bash .github/scripts/react.sh start comment "$COMMENT_ID"
-          else
-            bash .github/scripts/react.sh start issue "$THREAD_NUMBER"
-          fi
 
       - name: Clear pending bot reviews
         # A pending review left by a crashed run wedges every later review
@@ -602,13 +608,19 @@ jobs:
         run: |
           set -eu
           short=$(printf '%s' "${KIT_HEAD:-}" | cut -c1-7)
-          body=$(tr '\n' ' ' < /tmp/mirrobot-context/trigger-body.txt 2>/dev/null | cut -c1-400 || true)
+          # Full request text (the timeline points here instead of repeating
+          # it); the same 4000-char body cap the context uses.
+          body=$(tr '\n' ' ' < /tmp/mirrobot-context/trigger-body.txt 2>/dev/null | cut -c1-4000 || true)
           cid_note=""
           [ -n "${COMMENT_ID:-}" ] && cid_note=" [id ${COMMENT_ID}]"
           when=""
           [ -n "${TRIGGER_AT:-}" ] && when=" at ${TRIGGER_AT}"
           node_note=""
           [ -n "${TRIGGER_NODE:-}" ] && node_note=" [node ${TRIGGER_NODE}]"
+          thread_label="$THREAD_KEY"
+          [ "$THREAD_TYPE" = "pr" ] && thread_label="PR #${THREAD_NUMBER}"
+          [ "$THREAD_TYPE" = "issue" ] && thread_label="issue #${THREAD_NUMBER}"
+          [ "$THREAD_TYPE" = "discussion" ] && thread_label="Discussion #${THREAD_NUMBER}"
           case "$REASON" in
             triage) line="Issue #${THREAD_NUMBER} opened by @${ACTOR}. Triage it the way this repository expects: work out what kind of issue it is (bug, feature, question, docs, chore, or a bare wish), run the duplicate and related-work pass (read the linked and cross-referenced threads), trace the cause when it is a real bug, judge whether the proposal is worth doing on its merits and against alternatives, then grade severity (if something is broken), value and risk, each with a reason, and apply the matching labels from the live palette. Reply with a clear, honest report and a concrete next step. The step-by-step triage method is in /tmp/instructions/manage.md: load it first." ;;
             review)
@@ -622,7 +634,7 @@ jobs:
             review_requested) line="@${ACTOR} requested a review from you on PR #${THREAD_NUMBER}." ;;
             review_comment) line="@${ACTOR} mentioned you in an inline review comment${cid_note} at ${WHERE:-an unknown line}${when} on PR #${THREAD_NUMBER}: \"${body}\"" ;;
             discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you. Read it (the full body is in the timeline below) and respond in the discussion." ;;
-            *) line="@${ACTOR} mentioned you in a comment${cid_note}${node_note} on ${THREAD_KEY}${when}: \"${body}\"" ;;
+            *) line="@${ACTOR} mentioned you in a comment${cid_note}${node_note} on ${thread_label}${when}: \"${body}\"" ;;
           esac
           jq -n --arg line "$line" --arg cid "${COMMENT_ID:-}" --arg body "$body" \
             '{line: $line, comment_id: $cid, body: $body}' > /tmp/mirrobot-context/trigger.json
@@ -651,6 +663,12 @@ jobs:
                 --keep-dir /tmp/mirrobot-keep)
           [ -s /tmp/state-cursor.json ] && args+=(--cursor /tmp/state-cursor.json)
           python3 /tmp/thread_context.py "${args[@]}"
+          for f in timeline.md requests.md status.json; do
+            if [ ! -s "/tmp/mirrobot-context/$f" ]; then
+              echo "::error::Context generation did not produce $f; refusing to run an off-thread turn."
+              exit 1
+            fi
+          done
           cat /tmp/mirrobot-context/status.json 2>/dev/null || true
           dup=$(jq -r '.duplicate // false' /tmp/mirrobot-context/status.json 2>/dev/null || echo false)
           echo "duplicate=$dup" >> "$GITHUB_OUTPUT"
@@ -733,6 +751,25 @@ jobs:
           echo "standing orders: $(wc -l < /tmp/mirrobot/standing-orders.md) lines; prompt: $(wc -l < /tmp/mirrobot-context/prompt.md) lines"
 
       # --- run -------------------------------------------------------------
+      - name: Lifecycle reaction (start)
+        # Eyes on the summon, transitioned by the terminal steps. Placed
+        # after the duplicate check so a skipped duplicate never leaves a
+        # permanent "in progress" reaction.
+        if: steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
+        run: |
+          if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
+            bash /tmp/react.sh start review-comment "$COMMENT_ID"
+          elif [ "$THREAD_TYPE" = "discussion" ]; then
+            bash /tmp/react.sh start discussion "$REACTION_SUBJECT_NODE"
+          elif [ -n "${COMMENT_ID:-}" ]; then
+            bash /tmp/react.sh start comment "$COMMENT_ID"
+          else
+            bash /tmp/react.sh start issue "$THREAD_NUMBER"
+          fi
+
       - name: Run the turn
         id: turn
         if: steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'

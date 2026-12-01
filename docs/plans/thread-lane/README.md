@@ -26,9 +26,9 @@ keep-folder listing. Job rigor moved to instruction packs (`agentlib-review`,
 | Piece | Words | When |
 |---|---|---|
 | `standing-orders.md` | 6,070 | every turn, identical bytes except the brief's per-run requester/trust context |
-| `turn-issue-first.md` | 916 | issue triage, first turn |
-| `turn-pr-first.md` | 1,118 | PR review, first turn (full thread) |
-| `turn-pr-delta.md` | 107 | a later PR turn (delta only) |
+| `turn-issue-first.md` | 928 | issue triage, first turn |
+| `turn-pr-first.md` | 1,133 | PR review, first turn (full thread) |
+| `turn-pr-delta.md` | 108 | a later PR turn (delta only) |
 | `turn-discussion-first.md` | 371 | discussion, first turn |
 | `review-pack.md` | 2,469 | only when the agent decides the request is a review |
 | `review-memory-pr28.md` | 720 | only with the review pack |
@@ -40,7 +40,7 @@ review protocol always inline.
 The static block is larger than the old bot-reply prompt because it now carries
 the generalist mission, the operating model and the full skill catalog. The
 turn itself is small, and later turns shrink to the delta: the five-turn PR
-above pays the full thread once, then 145 words per turn plus the delta, where
+above pays the full thread once, then 108 words per turn plus the delta, where
 the old lane paid a fresh 6.4k-word review prompt every time. The review pack is
 loaded only on review turns, so a conversational turn on the same thread never
 pays for it.

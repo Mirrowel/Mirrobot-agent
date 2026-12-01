@@ -1325,6 +1325,11 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: a turn that never ran does not export" "$(grep -q "steps.turn.outcome != 'skipped'" "$WFF" && echo yes || echo no)"
     row yes "state: PR review turns clear pending reviews" "$(grep -q 'Clear pending bot reviews' "$WFF" && echo yes || echo no)"
     row yes "state: the turn has a timeout"                "$(grep -q 'timeout-minutes:' "$WFF" && echo yes || echo no)"
+    row yes "state: untrusted fields are one-lined before env writes" "$(grep -q 'oneline() { printf' "$WFF" && grep -q 'where=$(oneline' "$WFF" && echo yes || echo no)"
+    row yes "state: no discussion title is written to the env" "$( ! grep -q 'DISCUSSION_TITLE=' "$WFF" && echo yes || echo no)"
+    row yes "state: the job token can read discussions"     "$(grep -q 'discussions: read' "$WFF" && echo yes || echo no)"
+    row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
+    row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
     row yes "state: $wf copies the state tool"          "$(grep -q 'cp .github/scripts/session-state.py /tmp/session-state.py' "$WFF" && echo yes || echo no)"
     row yes "state: $wf restores the previous session"  "$(grep -q 'Restore compliance session state' "$WFF" && grep -q 'session-state.py fetch' "$WFF" && echo yes || echo no)"
@@ -3723,7 +3728,7 @@ thread_lane_section() {
   local T="$WORK/thread-lane" out
   mkdir -p "$T"
   cat > "$T/probe.py" <<'PROBE'
-import base64, importlib.util, json, os, pathlib, sys, tempfile
+import base64, importlib.util, json, os, pathlib, re, sys, tempfile
 
 root = pathlib.Path(os.environ["REPO_ROOT"])
 def load(name, path):
@@ -3771,7 +3776,7 @@ emit("own compliance report kept", "yes" if "compliance report body" in delta el
 emit("new human comment present", "yes" if "an edited thought" in delta else "no")
 emit("edit carries the current text", "yes" if "Edited comments" in delta else "no")
 reqs = tc.collect_requests("pr", data, old_cursor, ident)
-emit("requests list every summon", "yes" if sum("mentioned you" in r for r in reqs) == 1 else "no")
+emit("requests list every summon", "yes" if sum("mentioned you" in r["line"] for r in reqs) == 1 else "no")
 full = tc.render_full("pr", data, ident)
 emit("full render keeps the agent's history", "yes" if "my own reply" in full else "no")
 emit("full render starts from the thread", "yes" if full.startswith("# THREAD FROM THE BEGINNING") else "no")
@@ -3785,9 +3790,18 @@ xref = tc.event_line({"event": "cross-referenced", "source": {"issue": {"number"
 emit("cross-references render", "yes" if "cross-referenced from issue #9" in xref else "no")
 
 orig_gh_json = tc.gh_json
-tc.gh_json = lambda *a, **k: [{"id": i} for i in range(5, 0, -1)]
-window, truncated = tc.fetch_newest_comments("repos/o/r/issues/1/comments", 3)
-emit("the newest comments window keeps the tail", "yes" if [x["id"] for x in window] == [3, 4, 5] and truncated else "no")
+paths = []
+def fake_comments(*a, **k):
+    path = a[1]
+    paths.append(path)
+    page = int(re.search(r"[?&]page=(\d+)", path).group(1))
+    start = (page - 1) * 100 + 1
+    end = min(page * 100, 150)
+    return [{"id": i} for i in range(start, end + 1)]
+tc.gh_json = fake_comments
+window, truncated, total = tc.fetch_newest_comments("repos/o/r/issues/1/comments", 150, 3)
+emit("the newest comments window keeps the tail", "yes" if [x["id"] for x in window] == [148, 149, 150] and truncated and total == 150 else "no")
+emit("the comments window pages by 100", "yes" if paths and all("per_page=100" in p for p in paths) else "no")
 tc.gh_json = orig_gh_json
 
 disc = {"number": 9, "title": "D", "body": "dbody", "closed": False,
@@ -3814,6 +3828,12 @@ full_d = tc.render_full("discussion", ddata, ident, skip_comments={"103"})
 emit("a summoned discussion reply is a pointer", "yes" if "(the request above)" in full_d and "nested follow-up" not in full_d else "no")
 emit("a consumed trigger is detected", "yes" if tc.trigger_already_seen("pr", data, old_cursor, "1") else "no")
 emit("an edited trigger is not consumed", "yes" if not tc.trigger_already_seen("pr", data, old_cursor, "4") else "no")
+req_cursor = dict(old_cursor)
+req_cursor["requests"] = {"1": old_cursor["comments"]["1"]["u"]}
+emit("a shown request is consumed", "yes" if tc.trigger_already_seen("pr", data, req_cursor, "1") else "no")
+capped_cursor = dict(old_cursor)
+capped_cursor["requests"] = {}
+emit("a capped request is not consumed", "yes" if not tc.trigger_already_seen("pr", data, capped_cursor, "1") else "no")
 
 with tempfile.TemporaryDirectory() as kd, tempfile.TemporaryDirectory() as rd:
     kp = pathlib.Path(kd)

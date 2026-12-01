@@ -1,11 +1,11 @@
 # REQUESTS THAT TRIGGERED THIS TURN
 
 - New commits were pushed to PR #28 (head ef11c2a), and the Agent Monitored label applies, so this is an automatic re-review.
-- [id 7297336452] @Mirrowel mentioned you at 2026-12-01T01:17:46Z: "@mirrobot-agent please re-review this PR now that the wording moved. Short review."
+- [id 7297336452] @Mirrowel (owner) mentioned you at 2026-12-01T01:17:46Z: "@mirrobot-agent please re-review this PR now that the wording moved. Short review."
 
 # WHAT HAPPENED SINCE YOUR LAST TURN
 
-Your last turn: 2026-12-01T02:54:44Z (head `4105848`). Full snapshot: /tmp/mirrobot-context/turn.md
+Your last turn: 2026-12-01T04:55:58Z (head `4105848`). Full snapshot: /tmp/mirrobot-context/turn.md
 
 ## Commits
 - head moved `4105848` -> `ef11c2a` (1 new commit(s)):
