@@ -99,8 +99,10 @@ what moved since the previous turn's cursor, as one-line bullets:
   the session already has them.
 - Thread state: title, body, labels (as actor events), milestone, state,
   draft, base branch (a retarget, manual or automatic), merge state
-  (`CLEAN`, `BEHIND`, `BLOCKED`, `DIRTY`, ...), pinning, and Projects v2
-  membership with its Status field (needs the job token's `projects: read`).
+  (`CLEAN`, `BEHIND`, `BLOCKED`, `DIRTY`, ...), and pinning. Classic project
+  moves arrive as timeline events. Projects v2 membership and Status are
+  snapshotted only when the agent token carries `read:project` (the
+  workflow's own token cannot); otherwise nothing is claimed.
 - Issue hierarchy: the full block on the first turn, added or removed
   relations after.
 - Discussions: category, the accepted answer, new/edited/deleted comments.

@@ -87,7 +87,6 @@ jobs:
       statuses: write         # Update commit status checks
       issues: write           # Post issue comments
       actions: write          # Reserve the plugin-SDK cache (restore needs only read)
-      projects: read          # Snapshot Projects v2 membership and status for the delta
 
     env:
       # ─── EDITABLE KNOBS ──────────────────────────────────────────────────
@@ -780,7 +779,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PROJECTS_TOKEN: ${{ github.token }}
           AI_REVIEWERS_JSON: ${{ env.AI_REVIEWERS_JSON }}
           PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
           TRIGGER_COMMENT_ID: ${{ inputs.commentId }}

@@ -97,7 +97,6 @@ jobs:
       actions: write
       pull-requests: read
       discussions: read
-      projects: read
     env:
       THREAD_TYPE_INPUT: ${{ inputs.threadType || '' }}
       THREAD_NUMBER_INPUT: ${{ inputs.threadNumber || '' }}
@@ -651,8 +650,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           AI_REVIEWERS_JSON: ${{ env.AI_REVIEWERS_JSON }}
-          # Projects v2 needs projects: read, which only the job token holds.
-          PROJECTS_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           head="${KIT_HEAD:-}"

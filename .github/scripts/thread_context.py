@@ -392,17 +392,14 @@ def fetch_latest(path: str, limit: int) -> tuple[list, bool]:
     return batch[-limit:], truncated
 
 
-def read_tsv(path: str, repo: str, number: int, env_token: str | None = None) -> list[list[str]]:
+def read_tsv(path: str, repo: str, number: int) -> list[list[str]]:
     """Run one of the read-only post/ helpers and return its rows, or []."""
     script = Path(__file__).resolve().parent / "post" / path
     if not script.is_file():
         script = Path("/tmp/post") / path
-    env = dict(os.environ)
-    if env_token:
-        env["GH_TOKEN"] = env_token
     try:
         proc = subprocess.run(["bash", str(script), repo, str(number)],
-                              capture_output=True, timeout=120, env=env)
+                              capture_output=True, timeout=120)
     except Exception:  # noqa: BLE001 - optional signal, fail soft
         return []
     if proc.returncode != 0:
@@ -446,7 +443,7 @@ def merge_state(repo: str, number: int) -> dict:
     return {"s": status}
 
 
-def fetch_pr(repo: str, number: int, limits: dict, projects_token: str | None = None) -> dict:
+def fetch_pr(repo: str, number: int, limits: dict) -> dict:
     pr = gh_json("api", f"repos/{repo}/pulls/{number}")
     if not isinstance(pr, dict):
         raise RuntimeError("PR not readable")
@@ -458,9 +455,9 @@ def fetch_pr(repo: str, number: int, limits: dict, projects_token: str | None = 
     threads = read_tsv("review-threads.sh", repo, number)
     thread_map = {row[0]: {"r": row[1] == "true", "o": row[2] == "true", "by": row[3]}
                   for row in threads if len(row) >= 4}
-    # Projects v2 needs a token with projects: read; the job token is passed
-    # in for this call and the bot token is restored afterwards.
-    projects = read_tsv("project-items.sh", repo, number, env_token=projects_token)
+    # Projects v2 needs read:project; without it the helper returns nothing
+    # and the snapshot is recorded as unknown, never as empty.
+    projects = read_tsv("project-items.sh", repo, number)
     return {"pr": pr, "comments": comments, "reviews": reviews,
             "inline": inline, "timeline": timeline,
             "review_threads": thread_map,
@@ -471,14 +468,14 @@ def fetch_pr(repo: str, number: int, limits: dict, projects_token: str | None = 
                           "timeline": t_trunc}}
 
 
-def fetch_issue(repo: str, number: int, limits: dict, projects_token: str | None = None) -> dict:
+def fetch_issue(repo: str, number: int, limits: dict) -> dict:
     issue = gh_json("api", f"repos/{repo}/issues/{number}")
     if not isinstance(issue, dict):
         raise RuntimeError("issue not readable")
     comments, c_trunc, c_total = fetch_newest_comments(
         f"repos/{repo}/issues/{number}/comments", int(issue.get("comments") or 0))
     timeline, t_trunc = fetch_latest(f"repos/{repo}/issues/{number}/timeline", FETCH_EVENTS)
-    projects = read_tsv("project-items.sh", repo, number, env_token=projects_token)
+    projects = read_tsv("project-items.sh", repo, number)
     return {"issue": issue, "comments": comments, "timeline": timeline,
             "projects": projects if projects else None,
             "truncated": {"comments": c_trunc, "comments_total": c_total,
@@ -700,7 +697,9 @@ def build_cursor(kind: str, data: dict, head: str, now: str) -> dict:
         "timeline": timeline,
         "milestone": milestone.get("title") or "",
         "review_threads": {k: {"r": v["r"], "o": v["o"]} for k, v in _thread_states(data).items()},
-        "projects": [list(p) for p in (data.get("projects") or [])],
+        # None = Projects v2 unreadable for this token (it needs read:project,
+        # which GITHUB_TOKEN cannot hold); the delta then never reports one.
+        "projects": [list(p) for p in data["projects"]] if data.get("projects") is not None else None,
         "merge": (data.get("merge") or {}).get("s") or "",
     }
     if data.get("hierarchy") is not None:
@@ -1587,8 +1586,6 @@ def main(argv: list[str]) -> int:
                     help="skip the issue-hierarchy read (compliance, or a lane that does not use it)")
     ap.add_argument("--hierarchy-numbers", default="",
                     help="comma-separated issue numbers whose relations the cursor should track")
-    ap.add_argument("--projects-token", default=os.environ.get("PROJECTS_TOKEN", ""),
-                    help="token with projects: read for the Projects v2 snapshot (falls back to GH_TOKEN)")
     args = ap.parse_args(argv[1:])
 
     ident = Identities()
@@ -1604,9 +1601,9 @@ def main(argv: list[str]) -> int:
     limits = context_config()
     try:
         if args.type == "pr":
-            data = fetch_pr(args.repo, args.number, limits, args.projects_token or None)
+            data = fetch_pr(args.repo, args.number, limits)
         elif args.type == "issue":
-            data = fetch_issue(args.repo, args.number, limits, args.projects_token or None)
+            data = fetch_issue(args.repo, args.number, limits)
         else:
             data = fetch_discussion(args.repo, args.number)
     except Exception as exc:  # noqa: BLE001 - never gate the turn
