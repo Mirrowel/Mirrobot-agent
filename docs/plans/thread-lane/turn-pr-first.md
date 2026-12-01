@@ -6,7 +6,7 @@ PR #28 "docs(workflows): thread lane keep-folder example" by @Mirrowel in Mirrow
 
 # [WHO IS ASKING]
 
-
+Requester: @Mirrowel. GitHub author association: OWNER (verified by GitHub). Trusted requester.
 
 The association and trust above are GitHub's verified standing for the author of
 this request (on an automated trigger, for the actor who caused it). That

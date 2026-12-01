@@ -25,9 +25,9 @@ keep-folder listing. Job rigor moved to instruction packs (`agentlib-review`,
 
 | Piece | Words | When |
 |---|---|---|
-| `standing-orders.md` | 6,042 | every turn, identical bytes except the brief's per-run requester/trust context |
+| `standing-orders.md` | 6,070 | every turn, identical bytes except the brief's per-run requester/trust context |
 | `turn-issue-first.md` | 916 | issue triage, first turn |
-| `turn-pr-first.md` | 1,107 | PR review, first turn (full thread) |
+| `turn-pr-first.md` | 1,118 | PR review, first turn (full thread) |
 | `turn-pr-delta.md` | 107 | a later PR turn (delta only) |
 | `turn-discussion-first.md` | 371 | discussion, first turn |
 | `review-pack.md` | 2,469 | only when the agent decides the request is a review |
@@ -44,6 +44,22 @@ above pays the full thread once, then 145 words per turn plus the delta, where
 the old lane paid a fresh 6.4k-word review prompt every time. The review pack is
 loaded only on review turns, so a conversational turn on the same thread never
 pays for it.
+
+## Where the old pieces went
+
+| Old | New |
+|---|---|
+| `mission-review.md`, `review-verdicts.md`, `review-submission.md`, `scope-of-action.md`, `inline:labels` | `agentlib-review` (single pack) |
+| `protocol-first.md` + `protocol-followup.md` | `protocol-review.md` (branches on the kit's `review_type`) |
+| `previous-reviews` + `agent-review-history` in the review prompt | `/tmp/instructions/review-memory.md`, written by the kit |
+| `thread-identity.md` + `trigger-message.md` + `THREAD_CONTEXT` | Turn message: identity, who is asking, requests, timeline |
+| `mission-analyst.md` + `agentlib-manage.md` | `agentlib-manage` pack (triage mission + repository management) |
+| Review kit summary variable in the prompt | Kit directory pointer in the standing orders; `meta.txt` authoritative |
+| `mission-agent.md` | Rewritten as the generalist mission; task catalog + operating model in the system prompt |
+| `bot-reply` skill routing block | Standing orders' task table + opencode's own skill listing |
+| Three lanes and three context builders | One `thread-turn.yml` and one `thread_context.py` |
+| Separate FIRST/FOLLOW-UP protocols | One protocol that branches on the kit's stated review type |
+| `/mirrobot-review` command | Natural language; the request names the job |
 
 ## The turn message
 

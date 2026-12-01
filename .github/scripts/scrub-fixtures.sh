@@ -3798,14 +3798,22 @@ dcomments = [
      "createdAt": "t1", "updatedAt": "t1", "body": "@mirrobot hello"},
     {"id": "c2", "databaseId": 102, "author": {"login": "mirrobot-agent"},
      "createdAt": "t2", "updatedAt": "t2", "body": "own discussion reply"}]
+dcomments[0]["replies"] = {"totalCount": 1, "nodes": [
+    {"id": "r1", "databaseId": 103, "author": {"login": "dev"},
+     "createdAt": "t3", "updatedAt": "t3", "body": "@mirrobot-agent nested follow-up"}]}
 ddata = {"discussion": disc, "comments": dcomments}
 dcursor = {"v": 1, "kind": "discussion", "ts": "2026-01-01T00:00:00Z",
            "title": "D", "body_h": tc.sha16("dbody"), "labels": [], "state": "open",
            "comments": {}, "timeline": 0}
 ddelta, _ = tc.render_discussion_delta(ddata, dcursor, ident)
 emit("discussion own reply excluded", "yes" if "own discussion reply" not in ddelta else "no")
+emit("discussion replies keep their anchor", "yes" if "(reply to" in ddelta else "no")
 dreqs = tc.collect_requests("discussion", ddata, dcursor, ident)
 emit("discussion new reply detected", "yes" if ddelta else "no")
+full_d = tc.render_full("discussion", ddata, ident, skip_comments={"103"})
+emit("a summoned discussion reply is a pointer", "yes" if "(the request above)" in full_d and "nested follow-up" not in full_d else "no")
+emit("a consumed trigger is detected", "yes" if tc.trigger_already_seen("pr", data, old_cursor, "1") else "no")
+emit("an edited trigger is not consumed", "yes" if not tc.trigger_already_seen("pr", data, old_cursor, "4") else "no")
 
 with tempfile.TemporaryDirectory() as kd, tempfile.TemporaryDirectory() as rd:
     kp = pathlib.Path(kd)

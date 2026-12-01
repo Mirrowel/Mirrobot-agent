@@ -444,6 +444,8 @@ def build_cursor(kind: str, data: dict, head: str, now: str) -> dict:
                              ((disc.get("labels") or {}).get("nodes") or [])),
             "state": "closed" if disc.get("closed") else "open",
             "category": ((disc.get("category") or {}).get("name") or ""),
+            "answerable": bool((disc.get("category") or {}).get("isAnswerable")),
+            "answered": bool(disc.get("isAnswered")),
             "comments": {str(c.get("databaseId") or c.get("id")): {
                 "u": c.get("updatedAt") or c.get("createdAt") or "",
                 "node": c.get("id") or "",
@@ -505,7 +507,10 @@ def render_full(kind: str, data: dict, ident: Identities,
                            ((disc.get("labels") or {}).get("nodes") or [])) or "none"
         category = disc.get("category") or {}
         answerable = "yes" if category.get("isAnswerable") else "no"
-        answered = "yes" if disc.get("isAnswered") else "no"
+        if not category.get("isAnswerable"):
+            answered = "n/a"
+        else:
+            answered = "yes" if disc.get("isAnswered") else "no"
         lines = [
             f"# THREAD FROM THE BEGINNING: Discussion #{disc.get('number')} "
             f"\"{disc.get('title') or ''}\" by @{(disc.get('author') or {}).get('login') or '?'}",
@@ -514,18 +519,20 @@ def render_full(kind: str, data: dict, ident: Identities,
             "",
             clip(disc.get("body") or "", cfg["body"]),
         ]
-        if truncated.get("discussion"):
+        threads_total = int(truncated.get("discussion_total") or len(data["comments"]))
+        if threads_total > cfg["discussion_threads"]:
             lines.append(
-                f"[the discussion is long: the newest {len(data['comments'])} of "
-                f"{truncated.get('discussion_total') or '?'} comment threads are shown]")
+                f"[the discussion is long: the newest {min(cfg['discussion_threads'], len(data['comments']))} "
+                f"of {threads_total} comment threads are shown]")
         lines += ["", "## Comments"]
+        skip = skip_comments or set()
         for top in data["comments"][-cfg["discussion_threads"]:]:
             login = (top.get("author") or {}).get("login")
             if top.get("isMinimized") or other_people_noise(ident, login, top.get("body"), cfg):
                 continue
             node_id = str(top.get("id") or "")
             db_id = str(top.get("databaseId") or "")
-            if node_id in (skip_comments or set()) or db_id in (skip_comments or set()):
+            if node_id in skip or db_id in skip:
                 lines.append(f"- [{node_id or '?'}] @{login or '?'} "
                              f"{top.get('createdAt') or ''}: (the request above)")
                 continue
@@ -533,14 +540,21 @@ def render_full(kind: str, data: dict, ident: Identities,
                          f"{top.get('createdAt') or ''}:")
             lines.append(clip(top.get("body") or "", cfg["body"]))
             replies = ((top.get("replies") or {}).get("nodes") or [])
-            if int(((top.get("replies") or {}).get("totalCount")) or 0) > len(replies):
-                lines.append(f"  [older replies not shown: newest {len(replies)} of "
-                             f"{((top.get('replies') or {}).get('totalCount'))} shown]")
+            replies_total = int(((top.get("replies") or {}).get("totalCount")) or len(replies))
+            rendered = min(cfg["discussion_replies"], len(replies))
+            if replies_total > rendered:
+                lines.append(f"  [older replies not shown: newest {rendered} of {replies_total} shown]")
             for reply in replies[-cfg["discussion_replies"]:]:
                 rlogin = (reply.get("author") or {}).get("login")
                 if reply.get("isMinimized") or other_people_noise(ident, rlogin, reply.get("body"), cfg):
                     continue
-                lines.append(f"  ↳ [{reply.get('id') or '?'}] @{rlogin or '?'} "
+                rnode = str(reply.get("id") or "")
+                rdb = str(reply.get("databaseId") or "")
+                if rnode in skip or rdb in skip:
+                    lines.append(f"  ↳ [{rnode or '?'}] @{rlogin or '?'} "
+                                 f"{reply.get('createdAt') or ''}: (the request above)")
+                    continue
+                lines.append(f"  ↳ [{rnode or '?'}] @{rlogin or '?'} "
                              f"{reply.get('createdAt') or ''}:")
                 lines.append("    " + clip(reply.get("body") or "", cfg["body"]).replace("\n", "\n    "))
         return "\n".join(lines)
@@ -907,6 +921,8 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities,
     new_state = "closed" if disc.get("closed") else "open"
     if old_state != new_state:
         meta.append(f"- state changed from {old_state} to {new_state}")
+    if bool(cursor.get("answered")) != bool(disc.get("isAnswered")):
+        meta.append(f"- answer state changed to {'answered' if disc.get('isAnswered') else 'unanswered'}")
     section("Thread metadata", meta)
 
     if (cursor.get("body_h") or "") != sha16(disc.get("body") or ""):
@@ -916,7 +932,10 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities,
     pool: list[dict] = []
     for top in data["comments"]:
         pool.append(top)
-        pool.extend(((top.get("replies") or {}).get("nodes") or []))
+        for reply in ((top.get("replies") or {}).get("nodes") or []):
+            reply = dict(reply)
+            reply["_anchor"] = top.get("id") or ""
+            pool.append(reply)
     new_c, edited_c, deleted_c = [], [], []
     for comment in pool:
         key = str(comment.get("databaseId") or comment.get("id"))
@@ -925,11 +944,12 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities,
             continue
         if comment.get("isMinimized") or other_people_noise(ident, author, comment.get("body"), cfg):
             continue
+        anchor = f" (reply to {comment['_anchor']})" if comment.get("_anchor") else ""
         if key not in known:
             if key in (skip_comments or set()):
-                new_c.append(f"- [{comment.get('id') or '?'}] @{author}: (the request above)")
+                new_c.append(f"- [{comment.get('id') or '?'}]{anchor} @{author}: (the request above)")
             else:
-                new_c.append(f"- [{comment.get('id') or '?'}] @{author} at "
+                new_c.append(f"- [{comment.get('id') or '?'}]{anchor} @{author} at "
                              f"{comment.get('createdAt') or ''}:\n"
                              + clip(comment.get("body") or "", cfg["body"]))
         elif (known[key].get("u") or "") != (comment.get("updatedAt") or comment.get("createdAt") or ""):
@@ -1018,6 +1038,44 @@ def render_called_in(repo: str, thread_number: int,
                      f"at {item.get('created_at') or ''}:{mark}")
         lines.append(clip(item.get("body") or "", cfg["body"]))
     return "\n".join(lines), str(review_id or "")
+
+
+def trigger_already_seen(kind: str, data: dict, cursor: dict | None,
+                         trigger_comment: str) -> bool:
+    """True when this exact trigger already appeared in a completed turn.
+
+    A queued summon can be consumed as an extra request in an earlier turn
+    and still arrive later as its own dispatch; comparing the comment's
+    update timestamp distinguishes "already shown" from "edited since".
+    """
+    if not cursor or not trigger_comment:
+        return False
+    cid = str(trigger_comment)
+    if kind == "discussion":
+        known = cursor.get("comments") or {}
+        pool: list[dict] = []
+        for top in data.get("comments") or []:
+            pool.append(top)
+            pool.extend(((top.get("replies") or {}).get("nodes") or []))
+        for item in pool:
+            if str(item.get("databaseId") or item.get("id")) == cid:
+                was = known.get(cid) or {}
+                return bool(was) and (was.get("u") or "") == (
+                    item.get("updatedAt") or item.get("createdAt") or "")
+        return False
+    known = cursor.get("comments") or {}
+    known_inline = cursor.get("review_comments") or {}
+    for comment in data.get("comments") or []:
+        if str(comment.get("id")) == cid:
+            was = known.get(cid) or {}
+            return bool(was) and (was.get("u") or "") == (
+                comment.get("updated_at") or comment.get("created_at") or "")
+    for comment in data.get("inline") or []:
+        if str(comment.get("id")) == cid:
+            was = known_inline.get(cid) or {}
+            return bool(was) and (was.get("u") or "") == (
+                comment.get("updated_at") or comment.get("created_at") or "")
+    return False
 
 
 def read_json(path: str) -> dict | None:
@@ -1110,6 +1168,8 @@ def main(argv: list[str]) -> int:
         Path(args.identity_out).write_text(identity + "\n", encoding="utf-8")
 
     usable = cursor_usable(cursor, args.type)
+    duplicate = usable and trigger_already_seen(args.type, data, cursor, trigger_comment)
+    status["duplicate"] = bool(duplicate)
 
     # The request list is built first: every summon it names is skipped in
     # the timeline below (a pointer stays in place for chronology), so no
@@ -1194,7 +1254,8 @@ def main(argv: list[str]) -> int:
     if args.status_out:
         Path(args.status_out).write_text(json.dumps(status) + "\n", encoding="utf-8")
     log(f"context: {status['mode']} ({status['items']} item line(s), "
-        f"{len(requests)} request line(s))")
+        f"{len(requests)} request line(s))"
+        + (" [duplicate trigger]" if duplicate else ""))
     return 0
 
 

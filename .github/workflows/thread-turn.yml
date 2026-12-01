@@ -226,6 +226,7 @@ jobs:
           body=""
           node=""
           where=""
+          at=""
           if [ -n "${COMMENT_ID:-}" ] && [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             rc=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/comments/${COMMENT_ID}" 2>/dev/null) || rc=''
             if [ -z "$rc" ]; then
@@ -236,6 +237,8 @@ jobs:
               body=$(printf '%s' "$rc" | jq -r '.body // empty')
               assoc=$(printf '%s' "$rc" | jq -r '.author_association // "NONE"')
               where=$(printf '%s' "$rc" | jq -r '"\(.path // "?"):\(.line // .original_line // "?")"')
+              at=$(printf '%s' "$rc" | jq -r '.created_at // ""')
+              node=$(printf '%s' "$rc" | jq -r '.node_id // ""')
               rc_thread=$(printf '%s' "$rc" | jq -r '.pull_request_url // ""' | sed -n 's:.*/pulls/\([0-9][0-9]*\)$:\1:p')
               [ "$rc_thread" = "$THREAD_NUMBER" ] || { echo "::notice::Review comment belongs to PR #${rc_thread}, not #${THREAD_NUMBER}."; proceed=false; }
             fi
@@ -243,8 +246,8 @@ jobs:
             owner="${GITHUB_REPOSITORY%%/*}"; name="${GITHUB_REPOSITORY##*/}"
             disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title author{login} comments(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt replies(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt }}} } } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
             trig=$(printf '%s' "${disc:-null}" | jq -c --arg id "$COMMENT_ID" '
-              [ ((.comments.nodes // [])[] | {db: (.databaseId|tostring), node: .id, anchor: .id, author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}),
-                ((.comments.nodes // [])[] | . as $c | ((.replies.nodes // [])[]) | {db: (.databaseId|tostring), node: .id, anchor: $c.id, author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}) ]
+              [ ((.comments.nodes // [])[] | {db: (.databaseId|tostring), node: .id, anchor: .id, at: (.createdAt // ""), author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}),
+                ((.comments.nodes // [])[] | . as $c | ((.replies.nodes // [])[]) | {db: (.databaseId|tostring), node: .id, anchor: $c.id, at: (.createdAt // ""), author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}) ]
               | .[] | select(.db == $id)' 2>/dev/null) || trig=''
             if [ -z "$trig" ]; then
               echo "::notice::Discussion trigger comment ${COMMENT_ID} not found in the readable window."
@@ -254,6 +257,7 @@ jobs:
               body=$(printf '%s' "$trig" | jq -r '.body')
               assoc=$(printf '%s' "$trig" | jq -r '.assoc')
               node=$(printf '%s' "$trig" | jq -r '.node')
+              at=$(printf '%s' "$trig" | jq -r '.at // ""')
               d_anchor=$(printf '%s' "$trig" | jq -r '.anchor // .node')
               printf 'DISCUSSION_NODE_ID=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.id // empty')" >> "$GITHUB_ENV"
               printf 'DISCUSSION_TITLE=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.title // empty')" >> "$GITHUB_ENV"
@@ -268,16 +272,19 @@ jobs:
               author=$(printf '%s' "$com" | jq -r '.user.login // empty')
               body=$(printf '%s' "$com" | jq -r '.body // empty')
               assoc=$(printf '%s' "$com" | jq -r '.author_association // "NONE"')
+              at=$(printf '%s' "$com" | jq -r '.created_at // ""')
+              node=$(printf '%s' "$com" | jq -r '.node_id // ""')
               com_thread=$(printf '%s' "$com" | jq -r '.issue_url // ""' | sed -n 's:.*/issues/\([0-9][0-9]*\)$:\1:p')
               [ "$com_thread" = "$THREAD_NUMBER" ] || { echo "::notice::Comment belongs to #${com_thread}, not #${THREAD_NUMBER}."; proceed=false; }
             fi
           elif [ "$TURN_REASON" = "discussion_new" ]; then
             owner="${GITHUB_REPOSITORY%%/*}"; name="${GITHUB_REPOSITORY##*/}"
-            disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title body author{login} authorAssociation } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
+            disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title body createdAt author{login} authorAssociation } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
             author=$(printf '%s' "${disc:-null}" | jq -r '.author.login // empty')
             body=$(printf '%s' "${disc:-null}" | jq -r '.body // empty')
             assoc=$(printf '%s' "${disc:-null}" | jq -r '.authorAssociation // "NONE"')
             node=$(printf '%s' "${disc:-null}" | jq -r '.id // empty')
+            at=$(printf '%s' "${disc:-null}" | jq -r '.createdAt // empty')
             [ -n "$author" ] || { echo "::notice::Discussion #${THREAD_NUMBER} is not readable."; proceed=false; }
             if [ -n "$node" ]; then
               printf 'DISCUSSION_NODE_ID=%s\n' "$node" >> "$GITHUB_ENV"
@@ -289,6 +296,8 @@ jobs:
             mkdir -p /tmp/mirrobot-context
             printf '%s' "$body" > /tmp/mirrobot-context/trigger-body.txt
           fi
+          if [ -n "$at" ]; then printf 'TRIGGER_AT=%s\n' "$at" >> "$GITHUB_ENV"; fi
+          if [ -n "$node" ]; then printf 'TRIGGER_NODE=%s\n' "$node" >> "$GITHUB_ENV"; fi
 
           # Bot-loop guard: only a SUMMON authored by us is a loop. System
           # triggers (opened/sync/review_requested) legitimately carry our
@@ -596,6 +605,10 @@ jobs:
           body=$(tr '\n' ' ' < /tmp/mirrobot-context/trigger-body.txt 2>/dev/null | cut -c1-400 || true)
           cid_note=""
           [ -n "${COMMENT_ID:-}" ] && cid_note=" [id ${COMMENT_ID}]"
+          when=""
+          [ -n "${TRIGGER_AT:-}" ] && when=" at ${TRIGGER_AT}"
+          node_note=""
+          [ -n "${TRIGGER_NODE:-}" ] && node_note=" [node ${TRIGGER_NODE}]"
           case "$REASON" in
             triage) line="Issue #${THREAD_NUMBER} opened by @${ACTOR}. Triage it the way this repository expects: work out what kind of issue it is (bug, feature, question, docs, chore, or a bare wish), run the duplicate and related-work pass (read the linked and cross-referenced threads), trace the cause when it is a real bug, judge whether the proposal is worth doing on its merits and against alternatives, then grade severity (if something is broken), value and risk, each with a reason, and apply the matching labels from the live palette. Reply with a clear, honest report and a concrete next step. The step-by-step triage method is in /tmp/instructions/manage.md: load it first." ;;
             review)
@@ -607,9 +620,9 @@ jobs:
               line="PR #${THREAD_NUMBER} ${what} by @${ACTOR}. Review it." ;;
             sync) line="New commits were pushed to PR #${THREAD_NUMBER} (head ${short:-unknown}), and 'Agent Monitored' is applied, so this is an automatic re-review." ;;
             review_requested) line="@${ACTOR} requested a review from you on PR #${THREAD_NUMBER}." ;;
-            review_comment) line="@${ACTOR} mentioned you in an inline review comment${cid_note} at ${WHERE:-an unknown line} on PR #${THREAD_NUMBER}: \"${body}\"" ;;
+            review_comment) line="@${ACTOR} mentioned you in an inline review comment${cid_note} at ${WHERE:-an unknown line}${when} on PR #${THREAD_NUMBER}: \"${body}\"" ;;
             discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you. Read it (the full body is in the timeline below) and respond in the discussion." ;;
-            *) line="@${ACTOR} mentioned you in a comment${cid_note} on ${THREAD_KEY}: \"${body}\"" ;;
+            *) line="@${ACTOR} mentioned you in a comment${cid_note}${node_note} on ${THREAD_KEY}${when}: \"${body}\"" ;;
           esac
           jq -n --arg line "$line" --arg cid "${COMMENT_ID:-}" --arg body "$body" \
             '{line: $line, comment_id: $cid, body: $body}' > /tmp/mirrobot-context/trigger.json
@@ -639,6 +652,12 @@ jobs:
           [ -s /tmp/state-cursor.json ] && args+=(--cursor /tmp/state-cursor.json)
           python3 /tmp/thread_context.py "${args[@]}"
           cat /tmp/mirrobot-context/status.json 2>/dev/null || true
+          dup=$(jq -r '.duplicate // false' /tmp/mirrobot-context/status.json 2>/dev/null || echo false)
+          echo "duplicate=$dup" >> "$GITHUB_OUTPUT"
+          if [ "$dup" = "true" ]; then
+            echo "::notice::This trigger was already answered in a previous turn; the turn is skipped."
+            echo "Trigger already handled in an earlier turn; this run made no changes." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "$THREAD_TYPE" = "issue" ] || [ "$THREAD_TYPE" = "pr" ]; then
             refs="$THREAD_NUMBER"
             if [ "$THREAD_TYPE" = "pr" ]; then
@@ -716,7 +735,7 @@ jobs:
       # --- run -------------------------------------------------------------
       - name: Run the turn
         id: turn
-        if: steps.validate.outputs.should_proceed == 'true'
+        if: steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
         env:
           OPENSHARE_URL_FILE: ${{ runner.temp }}/openshare-urls.txt
           OPENSHARE_SPOOL_DIR: ${{ runner.temp }}/openshare-spool
@@ -945,7 +964,7 @@ jobs:
 
       # --- reactions (mechanical lifecycle) --------------------------------
       - name: Lifecycle reaction (success)
-        if: success() && steps.validate.outputs.should_proceed == 'true'
+        if: success() && steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
@@ -961,7 +980,7 @@ jobs:
           fi
 
       - name: Lifecycle reaction (failure)
-        if: failure() && steps.validate.outputs.should_proceed == 'true'
+        if: failure() && steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}

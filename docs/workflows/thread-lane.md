@@ -82,7 +82,9 @@ Every entry path lands in one group per thread (`thread-pr-25`,
 queue and run one after another. The next turn's timeline covers everything
 that happened, and the requests section lists every summon with its comment id
 and text, so a turn that arrives late still has the summons that queued behind
-it. Compliance keeps its own group and session.
+it. A summon that a completed turn already listed is a no-op when its own
+dispatch arrives later (an edited summon is not a duplicate); the run ends with
+a notice instead of a second answer. Compliance keeps its own group and session.
 
 ## Commands
 
