@@ -249,6 +249,7 @@ jobs:
               -f threadType=pr \
               -f threadNumber="$PR_NUMBER" \
               -f reason="$REASON" \
+              -f event="$ACTION" \
               -f actor="$ACTOR"; then
               echo "review dispatched for PR #$PR_NUMBER ($ACTION -> $REASON) on $DEFAULT_BRANCH (attempt $attempt)"
               exit 0

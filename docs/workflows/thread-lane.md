@@ -29,12 +29,13 @@ on PRs carrying the `Agent Monitored` label, exactly as before.
 
 ## What the agent receives
 
-**Standing orders** (system prompt, static for every home turn; the guest lane
-has its own static file): identity, security brief, voice, tool restrictions,
-posting, communication, error handling, working style, scope of action,
-severity, the generalist mission, the operating model (statefulness, workspace
-reset, keep folder, channel rule, tool/task catalog) and the installed skills.
-The same text arrives every request, so it survives compaction.
+**Standing orders** (system prompt, the same rules for every home turn; the
+guest lane has its own file): identity, security brief, voice, tool
+restrictions, posting, communication, error handling, working style, scope of
+action, severity, the generalist mission, the operating model (statefulness,
+workspace reset, keep folder, channel rule, tool/task catalog) and the
+installed skills. Only the brief's per-run requester/trust context differs
+between turns; the rules arrive on every request and survive compaction.
 
 **The turn message** (user prompt, generated per turn):
 
@@ -71,10 +72,11 @@ folder survives, and the standing orders say so.
 ## Concurrency
 
 Every entry path lands in one group per thread (`thread-pr-25`,
-`thread-issue-8`, `thread-disc-14`) with `cancel-in-progress: false`. A second
-trigger waits; a third replaces the pending one. Nothing is lost: the next
-turn's timeline covers everything that happened, and the requests section
-lists every summon. Compliance keeps its own group and session.
+`thread-issue-8`, `thread-disc-14`) with `cancel-in-progress: false`. Triggers
+queue and run one after another. The next turn's timeline covers everything
+that happened, and the requests section lists every summon with its comment id
+and text, so a turn that arrives late still has the summons that queued behind
+it. Compliance keeps its own group and session.
 
 ## Commands
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # generate-review-kit.sh — self-serve review context kit for ANY PR in this repo.
 #
-# Called by the bot-reply workflow (pre-session, for the thread's PR) AND by
+# Called by the thread-turn workflow (pre-session, for the thread's PR) AND by
 # the agent itself (any PR number, from any thread - "review PR #42" asked in
 # an unrelated issue works identically). Generates everything a review needs:
 #   - review type (FIRST / FOLLOW-UP) from THIS agent's last review marker
@@ -20,7 +20,8 @@
 #   files   : /tmp/kit/<pr>/... (diffs, head_sha.txt; context.env exists
 #            only transiently during generation and is deleted after the
 #            review-memory extraction),
-#             /tmp/instructions/review-{first,followup}.md + review-memory.md
+#             /tmp/instructions/review.md + review-memory.md, and
+#             /tmp/kit/<pr>/meta.txt (type, head, last reviewed, diff paths)
 #             (kit writes these for the TARGET pr - re-run the kit to switch)
 #   stdout  : KIT RESULT summary (type + paths + sizes) - the caller reads
 #             this to decide which instruction file to load

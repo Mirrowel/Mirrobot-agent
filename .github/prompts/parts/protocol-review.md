@@ -1,6 +1,6 @@
 ### Protocol: Code Review
 
-Read `/tmp/kit/<number>/meta.txt` first. It states the review type and the diff paths; it is authoritative.
+Read `/tmp/kit/<number>/meta.txt` first. It states the review type and the diff paths; it is authoritative. Your review memory (your previous findings on this PR) is `/tmp/instructions/review-memory.md`; read it before collecting, especially on a follow-up.
 
 **FIRST review.** The diff is the whole change against the base branch.
 1. **Acknowledge first.** Your very first action, before reading diff content: post a short, context-aware ack (reference the title or a key file) with `/tmp/post/post-comment.sh ${PR_NUMBER} /tmp/comment-body.md --no-footer`. A quick `wc -l` on the diff is fine; no file-by-file analysis before the ack. Keep its `comment_id`: the ack is a living progress post, so edit it at each genuine milestone as the review develops (Communication: the ack is alive).

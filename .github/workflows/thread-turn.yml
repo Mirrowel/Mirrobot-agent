@@ -52,6 +52,11 @@ on:
         required: false
         default: ''
         type: string
+      event:
+        description: 'Causing PR event for review turns (opened/ready_for_review/reopened)'
+        required: false
+        default: ''
+        type: string
       commentId:
         description: 'Triggering comment id (comment, discussion comment or inline review comment)'
         required: false
@@ -90,10 +95,16 @@ jobs:
       REASON_INPUT: ${{ inputs.reason || '' }}
       COMMENT_ID_INPUT: ${{ inputs.commentId || '' }}
       ACTOR_INPUT: ${{ inputs.actor || '' }}
+      EVENT_ACTION_INPUT: ${{ inputs.event || '' }}
       ISSUE_EVENT_NUMBER: ${{ github.event.issue.number || '' }}
       ISSUE_EVENT_ACTOR: ${{ github.event.issue.user.login || '' }}
       ISSUE_EVENT_ASSOC: ${{ github.event.issue.author_association || '' }}
       BOT_IDENTITIES_INPUT: ${{ vars.BOT_IDENTITIES || '' }}
+      BOT_TRIGGERS_INPUT: ${{ vars.BOT_TRIGGERS || '' }}
+      CONTEXT_LIMITS_JSON: ${{ vars.CONTEXT_LIMITS_JSON || '' }}
+      CONTEXT_IGNORE_AUTHORS: ${{ vars.CONTEXT_IGNORE_AUTHORS || '' }}
+      CONTEXT_FILTER_PATTERNS_JSON: ${{ vars.CONTEXT_FILTER_PATTERNS_JSON || '' }}
+      ELEVATED_REVIEWS_COUNT: ${{ vars.ELEVATED_REVIEWS_COUNT || '1' }}
       MAINTAINED_BASE_BRANCHES: 'main dev'
       MIRROBOT_LANE: thread
       MIRROBOT_KEEP_DIR: /tmp/mirrobot-keep
@@ -121,10 +132,11 @@ jobs:
             type="$THREAD_TYPE_INPUT"; number="$THREAD_NUMBER_INPUT"; reason="$REASON_INPUT"
             comment="$COMMENT_ID_INPUT"; actor="$ACTOR_INPUT"
           fi
+          is_review_comment=false
           case "$type" in
             discussion-new) type=discussion; [ -n "$reason" ] || reason=discussion_new ;;
             discussion) [ -n "$reason" ] || reason=mention ;;
-            review-comment) [ -n "$reason" ] || reason=review_comment ;;
+            review-comment) type=pr; is_review_comment=true; [ -n "$reason" ] || reason=review_comment ;;
             pr|issue) [ -n "$reason" ] || reason=mention ;;
           esac
           [ -n "$number" ] || { echo "::error::threadNumber is required (got empty)."; exit 1; }
@@ -148,6 +160,8 @@ jobs:
             printf 'THREAD_TYPE=%s\n' "$type"
             printf 'THREAD_NUMBER=%s\n' "$number"
             printf 'TURN_REASON=%s\n' "$reason"
+            printf 'TURN_IS_REVIEW_COMMENT=%s\n' "$is_review_comment"
+            printf 'TRIGGER_EVENT=%s\n' "${EVENT_ACTION_INPUT:-}"
             printf 'COMMENT_ID=%s\n' "$comment"
             printf 'TRIGGER_ACTOR=%s\n' "$actor"
             printf 'THREAD_KEY=%s\n' "$key"
@@ -210,7 +224,7 @@ jobs:
           body=""
           node=""
           where=""
-          if [ -n "${COMMENT_ID:-}" ] && [ "$THREAD_TYPE" = "review-comment" ]; then
+          if [ -n "${COMMENT_ID:-}" ] && [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             rc=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/comments/${COMMENT_ID}" 2>/dev/null) || rc=''
             if [ -z "$rc" ]; then
               echo "::notice::Inline review comment ${COMMENT_ID} is not readable; nothing to do."
@@ -225,7 +239,7 @@ jobs:
             fi
           elif [ -n "${COMMENT_ID:-}" ] && [ "$THREAD_TYPE" = "discussion" ]; then
             owner="${GITHUB_REPOSITORY%%/*}"; name="${GITHUB_REPOSITORY##*/}"
-            disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title author{login} comments(first:100){nodes{ id databaseId author{login} authorAssociation body createdAt replies(first:100){nodes{ id databaseId author{login} authorAssociation body createdAt }}} } } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
+            disc=$(gh api graphql -f query='query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ discussion(number:$n){ id title author{login} comments(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt replies(last:100){nodes{ id databaseId author{login} authorAssociation body createdAt }}} } } } }' -f owner="$owner" -f name="$name" -F n="$THREAD_NUMBER" --jq '.data.repository.discussion' 2>/dev/null) || disc=''
             trig=$(printf '%s' "${disc:-null}" | jq -c --arg id "$COMMENT_ID" '
               [ ((.comments.nodes // [])[] | {db: (.databaseId|tostring), node: .id, anchor: .id, author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}),
                 ((.comments.nodes // [])[] | . as $c | ((.replies.nodes // [])[]) | {db: (.databaseId|tostring), node: .id, anchor: $c.id, author: (.author.login // "?"), assoc: (.authorAssociation // "NONE"), body: (.body // "")}) ]
@@ -267,6 +281,11 @@ jobs:
               printf 'DISCUSSION_NODE_ID=%s\n' "$node" >> "$GITHUB_ENV"
               printf 'DISCUSSION_TITLE=%s\n' "$(printf '%s' "${disc:-null}" | jq -r '.title // empty')" >> "$GITHUB_ENV"
             fi
+          fi
+
+          if [ -n "$body" ]; then
+            mkdir -p /tmp/mirrobot-context
+            printf '%s' "$body" > /tmp/mirrobot-context/trigger-body.txt
           fi
 
           # Bot-loop guard: only a SUMMON authored by us is a loop. System
@@ -354,7 +373,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if [ "$THREAD_TYPE" = "review-comment" ]; then
+          if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             bash .github/scripts/react.sh start review-comment "$COMMENT_ID"
           elif [ "$THREAD_TYPE" = "discussion" ]; then
             bash .github/scripts/react.sh start discussion "$REACTION_SUBJECT_NODE"
@@ -376,7 +395,9 @@ jobs:
         id: state
         if: steps.validate.outputs.should_proceed == 'true'
         env:
-          GH_TOKEN: ${{ steps.setup.outputs.token }}
+          # The job token carries actions: write (read included) for the
+          # artifact API; the App/account token may not have Actions at all.
+          GH_TOKEN: ${{ github.token }}
           SESSION_STATE_KEY: ${{ secrets.SESSION_STATE_KEY }}
         run: |
           set -uo pipefail
@@ -397,6 +418,15 @@ jobs:
             echo "::warning::This thread had session state that could not be restored (${reason:-unknown reason}); this turn runs with full context."
             { echo "### Session state warning"; echo; \
               echo "This thread had session state that could not be restored (${reason:-unknown reason}). This turn ran with full context and no session memory."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          expired=$(jq -r '.expired // false' /tmp/state-status.json 2>/dev/null || true)
+          unknown=$(jq -r '.unknown // false' /tmp/state-status.json 2>/dev/null || true)
+          if [ "$expired" = "true" ]; then
+            echo "::warning::This thread's session archives have expired (30-day retention); this turn runs with full context."
+            echo "Session state expired (30-day retention); this turn ran with full context." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$unknown" = "true" ] && [ ! -s /tmp/state-root.txt ]; then
+            echo "::warning::Session state could not be checked (artifact API failure); this turn runs with full context."
+            echo "Session state could not be checked (artifact API failure); this turn ran with full context." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Save trusted artifacts
@@ -451,7 +481,9 @@ jobs:
         if: steps.validate.outputs.should_proceed == 'true'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
-          ISSUE_NUMBER: ${{ env.THREAD_TYPE == 'issue' && env.THREAD_NUMBER || '' }}
+          # The manage pack's commands address this thread; on a PR or
+          # discussion the number still identifies the conversation.
+          ISSUE_NUMBER: ${{ env.THREAD_NUMBER }}
         run: |
           set -eu
           mkdir -p /tmp/instructions
@@ -484,6 +516,8 @@ jobs:
             printf '%s\n' "$out"
             HEAD=$(cat "/tmp/kit/${THREAD_NUMBER}/head_sha.txt" 2>/dev/null || true)
             [ -n "$HEAD" ] && printf 'KIT_HEAD=%s\n' "$HEAD" >> "$GITHUB_ENV"
+            # post-review.sh's default target SHA for this thread's PR.
+            [ -n "$HEAD" ] && printf '%s\n' "$HEAD" > /tmp/head_sha.txt
             printf 'kit_ok=true\n' >> "$GITHUB_OUTPUT"
           else
             printf '%s\n' "$out"
@@ -493,18 +527,27 @@ jobs:
 
       - name: Checkout PR head and scrub
         if: steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
-        env:
-          HEAD_REF: ${{ env.KIT_HEAD }}
         run: |
-          set -uo pipefail
-          git fetch origin "pull/${THREAD_NUMBER}/head:refs/remotes/turn-head" --force >/dev/null 2>&1 || true
-          target=$(git rev-parse refs/remotes/turn-head 2>/dev/null || true)
-          if [ -n "$target" ]; then
-            git checkout --force "$target" >/dev/null 2>&1 || true
+          set -euo pipefail
+          git fetch origin "pull/${THREAD_NUMBER}/head:refs/remotes/turn-head" --force
+          target="${KIT_HEAD:-}"
+          [ -n "$target" ] || target=$(git rev-parse refs/remotes/turn-head)
+          if ! git cat-file -e "${target}^{commit}" 2>/dev/null; then
+            echo "::error::Reviewed head ${target} is not present after the fetch; refusing to review a different tree."
+            exit 1
           fi
+          # Pin the checkout to the exact commit the kit described, not the
+          # moving ref (a push between kit and checkout must not desync them).
+          git checkout --force "$target"
           # A PR head can rewrite or delete auto-load content: scrub before
           # anything reads it. The /tmp copies are already staged.
-          bash /tmp/scrub-workspace.sh --anchor main || echo "::warning::workspace scrub reported a failure; see the log"
+          bash /tmp/scrub-workspace.sh --anchor main
+
+      - name: Scrub the default-branch workspace
+        # Issue/discussion turns keep the default-branch checkout; scrub it
+        # too so the security brief's claim is true on every turn.
+        if: steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE != 'pr'
+        run: bash /tmp/scrub-workspace.sh --anchor main
 
       # --- context ---------------------------------------------------------
       - name: Write the trigger record
@@ -516,17 +559,26 @@ jobs:
         run: |
           set -eu
           short=$(printf '%s' "${KIT_HEAD:-}" | cut -c1-7)
+          body=$(tr '\n' ' ' < /tmp/mirrobot-context/trigger-body.txt 2>/dev/null | cut -c1-400 || true)
+          cid_note=""
+          [ -n "${COMMENT_ID:-}" ] && cid_note=" [id ${COMMENT_ID}]"
           case "$REASON" in
             triage) line="Issue #${THREAD_NUMBER} opened by @${ACTOR}. Triage it: understand it, label it, and say what happens next." ;;
-            review) line="PR #${THREAD_NUMBER} opened by @${ACTOR} as a non-draft PR. Review it." ;;
+            review)
+              case "${TRIGGER_EVENT:-}" in
+                ready_for_review) what="was marked ready for review" ;;
+                reopened) what="was reopened" ;;
+                *) what="opened (non-draft)" ;;
+              esac
+              line="PR #${THREAD_NUMBER} ${what} by @${ACTOR}. Review it." ;;
             sync) line="New commits were pushed to PR #${THREAD_NUMBER} (head ${short:-unknown}), and 'Agent Monitored' is applied, so this is an automatic re-review." ;;
             review_requested) line="@${ACTOR} requested a review from you on PR #${THREAD_NUMBER}." ;;
-            review_comment) line="@${ACTOR} mentioned you in an inline review comment at ${WHERE:-an unknown line} on PR #${THREAD_NUMBER}." ;;
-            discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you." ;;
-            *) line="@${ACTOR} mentioned you in a comment on ${THREAD_KEY}." ;;
+            review_comment) line="@${ACTOR} mentioned you in an inline review comment${cid_note} at ${WHERE:-an unknown line} on PR #${THREAD_NUMBER}: \"${body}\"" ;;
+            discussion_new) line="Discussion #${THREAD_NUMBER} was created by @${ACTOR} and its body mentions you: \"${body}\"" ;;
+            *) line="@${ACTOR} mentioned you in a comment${cid_note} on ${THREAD_KEY}: \"${body}\"" ;;
           esac
-          jq -n --arg line "$line" --arg cid "${COMMENT_ID:-}" \
-            '{line: $line, comment_id: $cid}' > /tmp/mirrobot-context/trigger.json
+          jq -n --arg line "$line" --arg cid "${COMMENT_ID:-}" --arg body "$body" \
+            '{line: $line, comment_id: $cid, body: $body}' > /tmp/mirrobot-context/trigger.json
           printf '%s\n' "$line"
 
       - name: Build the turn context
@@ -628,12 +680,17 @@ jobs:
 
       # --- run -------------------------------------------------------------
       - name: Run the turn
+        id: turn
         if: steps.validate.outputs.should_proceed == 'true'
         env:
           OPENSHARE_URL_FILE: ${{ runner.temp }}/openshare-urls.txt
           OPENSHARE_SPOOL_DIR: ${{ runner.temp }}/openshare-spool
           SESSION_ARTIFACT_PUBKEY: ${{ secrets.SESSION_ARTIFACT_PUBKEY }}
+          GH_TOKEN: ${{ steps.setup.outputs.token }}
           GITHUB_TOKEN: ${{ steps.setup.outputs.token }}
+          # The agent's re-runnable kit needs GH_TOKEN; foreign verified-lead
+          # writes use the account token when present.
+          ACCOUNT_GH_TOKEN: ${{ secrets.ACCOUNT_GH_TOKEN }}
           SESSION_ROOT_ID: ${{ env.SESSION_ROOT_ID }}
         run: |
           set -o pipefail
@@ -757,18 +814,25 @@ jobs:
         run: |
           set -eu
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          # The cursor marks what the turn's prompt cleared. Archive it only
+          # when the turn actually ran; a failed turn must replay its window.
+          state_args=()
+          if [ "${{ steps.turn.outcome }}" = "success" ] && [ -s /tmp/mirrobot-context/cursor.json ]; then
+            state_args=(--state-file /tmp/mirrobot-context/cursor.json)
+          fi
           python3 /tmp/export-session.py --out-dir "$TMP_DIR" \
             --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --lane thread --thread "$THREAD_KEY" \
-            --state-file /tmp/mirrobot-context/cursor.json \
+            --head "${KIT_HEAD:-}" \
             --keep-dir /tmp/mirrobot-keep \
-            --url-file "${OPENSHARE_URL_FILE:-}"
+            --url-file "${OPENSHARE_URL_FILE:-}" "${state_args[@]}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
 
       - name: Upload session archive
+        id: upload
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -779,7 +843,9 @@ jobs:
           if-no-files-found: ignore
 
       - name: Prune superseded state archives
-        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
+        # Never prune unless THIS run's archive landed: deleting the prior
+        # state after a failed upload would lose the thread's only copy.
+        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.upload.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -832,7 +898,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if [ "$THREAD_TYPE" = "review-comment" ]; then
+          if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             bash /tmp/react.sh success review-comment "$COMMENT_ID"
           elif [ "$THREAD_TYPE" = "discussion" ] && [ -n "${COMMENT_ID:-}" ]; then
             bash /tmp/react.sh success discussion "$REACTION_SUBJECT_NODE"
@@ -850,7 +916,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
-          if [ "$THREAD_TYPE" = "review-comment" ]; then
+          if [ "$TURN_IS_REVIEW_COMMENT" = "true" ]; then
             bash /tmp/react.sh failure review-comment "$COMMENT_ID"
           elif [ "$THREAD_TYPE" = "discussion" ]; then
             bash /tmp/react.sh failure discussion "$REACTION_SUBJECT_NODE"

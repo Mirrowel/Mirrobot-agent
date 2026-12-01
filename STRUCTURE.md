@@ -83,7 +83,7 @@ Non-code directories: `.cortexkit/`, `__pycache__/` are tooling/local state; `.f
 
 ## Naming Conventions
 
-**Files:** `kebab-case` everywhere, with type-signaling extensions: workflows are named for their function (`pr-review.yml`, `bot-reply.yml`), scripts end in `.sh`, prompt parts are bare `.md` nouns (`severity.md`, `error-handling.md`), manifests carry `.manifest` and mirror their mode name (`thread-system.manifest` ↔ mode `thread-system`).
+**Files:** `kebab-case` everywhere, with type-signaling extensions: workflows are named for their function (`thread-turn.yml`, `compliance-check.yml`), scripts end in `.sh`, prompt parts are bare `.md` nouns (`severity.md`, `error-handling.md`), manifests carry `.manifest` and mirror their mode name (`thread-system.manifest` ↔ mode `thread-system`).
 **Directories:** `kebab-case` (`bot-setup`, `mention-worker`); `.github` subdirectories are fixed by convention (`workflows/`, `actions/`, `scripts/`, `prompts/`).
 
 ## Where to Add New Code

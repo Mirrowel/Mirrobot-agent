@@ -43,6 +43,64 @@ MAX_INLINE = 60
 MAX_EVENTS = 40
 KEEP_LINES = 25
 
+
+def context_config() -> dict:
+    """The repository's context knobs and noise lists (documented defaults)."""
+    limits: dict = {}
+    try:
+        parsed = json.loads(os.environ.get("CONTEXT_LIMITS_JSON") or "{}")
+        if isinstance(parsed, dict):
+            limits = parsed
+    except json.JSONDecodeError:
+        pass
+    ignore = {
+        item.strip().lower()
+        for item in (os.environ.get("CONTEXT_IGNORE_AUTHORS") or "").split(",")
+        if item.strip()
+    }
+    try:
+        patterns = json.loads(os.environ.get("CONTEXT_FILTER_PATTERNS_JSON") or "[]")
+    except json.JSONDecodeError:
+        patterns = []
+    if not isinstance(patterns, list):
+        patterns = []
+
+    def number(key: str, default: int) -> int:
+        try:
+            value = int(limits.get(key, default))
+            return value if value > 0 else default
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "body": number("body-chars", BODY_CHARS),
+        "comments": number("comments", MAX_COMMENTS),
+        "reviews": number("reviews", MAX_REVIEWS),
+        "inline": number("threads-per-review", MAX_INLINE),
+        "ignore": ignore,
+        "patterns": [str(p) for p in patterns if str(p).strip()],
+    }
+
+
+def suppressed(login: str | None, body: str | None, cfg: dict) -> bool:
+    """True for content the repository asked the agent never to see."""
+    if login and login.lower() in cfg["ignore"]:
+        return True
+    text = body or ""
+    for pattern in cfg["patterns"]:
+        try:
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+def other_people_noise(ident: "Identities", login: str | None,
+                       body: str | None, cfg: dict) -> bool:
+    """Noise filtering applies to other people's content, never our own."""
+    return not own_post(ident, login, body) and suppressed(login, body, cfg)
+
 EVENTS = {
     "head_ref_force_pushed", "closed", "reopened", "ready_for_review",
     "convert_to_draft", "review_requested", "review_dismissed",
@@ -345,6 +403,7 @@ def cursor_usable(cursor: dict | None, kind: str) -> bool:
 def render_full(kind: str, data: dict, ident: Identities) -> str:
     """The thread as a whole, for a session's first turn (bounded)."""
     reviewers = ai_reviewers()
+    cfg = context_config()
     if kind == "discussion":
         disc = data["discussion"]
         labels = ", ".join(n.get("name") or "" for n in
@@ -355,19 +414,25 @@ def render_full(kind: str, data: dict, ident: Identities) -> str:
             f"- category: {((disc.get('category') or {}).get('name') or '?')}; "
             f"state: {'closed' if disc.get('closed') else 'open'}; labels: {labels}",
             "",
-            clip(disc.get("body") or "", BODY_CHARS),
+            clip(disc.get("body") or "", cfg["body"]),
             "",
             "## Comments",
         ]
-        for top in data["comments"][-MAX_COMMENTS:]:
-            lines.append(f"- [{(top.get('author') or {}).get('login') or '?'}] "
+        for top in data["comments"][-cfg["comments"]:]:
+            login = (top.get("author") or {}).get("login")
+            if other_people_noise(ident, login, top.get("body"), cfg):
+                continue
+            lines.append(f"- [{top.get('id') or '?'}] @{login or '?'} "
                          f"{top.get('createdAt') or ''}:")
-            lines.append(clip(top.get("body") or "", COMMENT_CHARS))
+            lines.append(clip(top.get("body") or "", cfg["body"]))
             replies = ((top.get("replies") or {}).get("nodes") or [])
             for reply in replies[-20:]:
-                lines.append(f"  ↳ [{(reply.get('author') or {}).get('login') or '?'}] "
+                rlogin = (reply.get("author") or {}).get("login")
+                if other_people_noise(ident, rlogin, reply.get("body"), cfg):
+                    continue
+                lines.append(f"  ↳ [{reply.get('id') or '?'}] @{rlogin or '?'} "
                              f"{reply.get('createdAt') or ''}:")
-                lines.append("    " + clip(reply.get("body") or "", INLINE_CHARS).replace("\n", "\n    "))
+                lines.append("    " + clip(reply.get("body") or "", cfg["body"]).replace("\n", "\n    "))
         return "\n".join(lines)
 
     issue = data.get("pr") or data.get("issue") or {}
@@ -383,15 +448,17 @@ def render_full(kind: str, data: dict, ident: Identities) -> str:
         lines.append(f"- base: {(pr.get('base') or {}).get('ref') or '?'}; "
                      f"head: {str((pr.get('head') or {}).get('sha') or '')[:12]}; "
                      f"draft: {'yes' if pr.get('draft') else 'no'}")
-    lines += ["", clip(issue.get("body") or "", BODY_CHARS), ""]
+    lines += ["", clip(issue.get("body") or "", cfg["body"]), ""]
     comments = data.get("comments") or []
     if comments:
         lines.append("## Comments")
         compliance_ids = [str(c.get("id")) for c in comments if is_compliance(c.get("body"))]
         newest_compliance = compliance_ids[-1] if compliance_ids else ""
-        for comment in comments[-MAX_COMMENTS:]:
+        for comment in comments[-cfg["comments"]:]:
             login = (comment.get("user") or {}).get("login")
             cid = str(comment.get("id"))
+            if other_people_noise(ident, login, comment.get("body"), cfg):
+                continue
             lines.append(f"- [id {cid}] @{login or '?'} "
                          f"at {comment.get('created_at') or ''}:")
             if is_compliance(comment.get("body")) and cid != newest_compliance:
@@ -399,31 +466,36 @@ def render_full(kind: str, data: dict, ident: Identities) -> str:
             elif collapsed_summary(login, reviewers):
                 lines.append("  [AI reviewer summary collapsed; its inline comments, if any, are listed separately]")
             else:
-                lines.append(clip(comment.get("body") or "", COMMENT_CHARS))
+                lines.append(clip(comment.get("body") or "", cfg["body"]))
     reviews = data.get("reviews") or []
     if reviews:
         lines.append("")
         lines.append("## Reviews")
-        for review in reviews[-MAX_REVIEWS:]:
+        for review in reviews[-cfg["reviews"]:]:
             login = (review.get("user") or {}).get("login")
+            if other_people_noise(ident, login, review.get("body"), cfg):
+                continue
             lines.append(f"- [id {review.get('id')}] @{login or '?'} "
                          f"{review.get('state') or ''} at {review.get('submitted_at') or ''}:")
             if collapsed_summary(login, reviewers):
                 lines.append("  [AI reviewer review body collapsed; inline threads are listed below]")
                 continue
-            body = clip(review.get("body") or "", REVIEW_CHARS).strip()
+            body = clip(review.get("body") or "", cfg["body"]).strip()
             if body:
                 lines.append(body)
     inline = data.get("inline") or []
     if inline:
         lines.append("")
         lines.append("## Inline review comments")
-        for comment in inline[-MAX_INLINE:]:
-            lines.append(f"- [id {comment.get('id')}] @{(comment.get('user') or {}).get('login') or '?'} "
+        for comment in inline[-cfg["inline"]:]:
+            login = (comment.get("user") or {}).get("login")
+            if other_people_noise(ident, login, comment.get("body"), cfg):
+                continue
+            lines.append(f"- [id {comment.get('id')}] @{login or '?'} "
                          f"on {comment.get('path') or '?'}"
                          f"{':' + str(comment.get('line')) if comment.get('line') else ''} "
                          f"at {comment.get('created_at') or ''}:")
-            lines.append(clip(comment.get("body") or "", INLINE_CHARS))
+            lines.append(clip(comment.get("body") or "", cfg["body"]))
     events = [line for line in (event_line(e) for e in data.get("timeline") or []) if line]
     if events:
         lines.append("")
@@ -453,7 +525,8 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
                 continue
             if not ident.mentions(item.get("body")):
                 continue
-            requests.append(f"- @{author} at {item.get('createdAt') or ''}: "
+            requests.append(f"- [id {key}][{item.get('id') or '?'}] @{author} at "
+                            f"{item.get('createdAt') or ''}: "
                             f"\"{clip((item.get('body') or '').strip().replace(chr(10), ' '), 300)}\"")
         return requests
 
@@ -469,7 +542,8 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
             continue
         if not ident.mentions(comment.get("body")):
             continue
-        requests.append(f"- @{author} mentioned you at {comment.get('created_at') or ''}: "
+        requests.append(f"- [id {comment.get('id')}] @{author} mentioned you at "
+                        f"{comment.get('created_at') or ''}: "
                         f"\"{clip((comment.get('body') or '').strip().replace(chr(10), ' '), 300)}\"")
     for comment in data.get("inline") or []:
         if str(comment.get("id")) in known_inline:
@@ -479,8 +553,9 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
             continue
         if not ident.mentions(comment.get("body")):
             continue
-        requests.append(f"- @{author} mentioned you in an inline review comment at "
-                        f"{comment.get('path') or '?'} at {comment.get('created_at') or ''}: "
+        requests.append(f"- [id {comment.get('id')}] @{author} mentioned you in an "
+                        f"inline review comment at {comment.get('path') or '?'} on "
+                        f"{comment.get('line') or '?'} at {comment.get('created_at') or ''}: "
                         f"\"{clip((comment.get('body') or '').strip().replace(chr(10), ' '), 300)}\"")
     hwm = int(cursor.get("timeline") or 0)
     for event in data.get("timeline") or []:
@@ -499,6 +574,7 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
 def render_delta(kind: str, repo: str, data: dict, cursor: dict,
                  head: str, ident: Identities) -> tuple[str, int]:
     reviewers = ai_reviewers()
+    cfg = context_config()
     now_title = ((data.get("pr") or data.get("issue") or {}).get("title")) or ""
     now_body = ((data.get("pr") or data.get("issue") or {}).get("body")) or ""
     now_labels = sorted(
@@ -550,16 +626,18 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
         author = (comment.get("user") or {}).get("login")
         if own_post(ident, author, comment.get("body")):
             continue
+        if other_people_noise(ident, author, comment.get("body"), cfg):
+            continue
         if key not in known:
             if collapsed_summary(author, reviewers):
                 new_c.append(f"- [id {key}] @{author} at {comment.get('created_at') or ''}: "
                              "[AI reviewer summary collapsed]")
             else:
                 new_c.append(f"- [id {key}] @{author} at {comment.get('created_at') or ''}:\n"
-                             + clip(comment.get("body") or "", COMMENT_CHARS))
+                             + clip(comment.get("body") or "", cfg["body"]))
         elif (known[key].get("u") or "") != (comment.get("updated_at") or comment.get("created_at") or ""):
             edit_c.append(f"- [id {key}] @{author} edited at {comment.get('updated_at') or ''}:\n"
-                          + clip(comment.get("body") or "", COMMENT_CHARS))
+                          + clip(comment.get("body") or "", cfg["body"]))
     for key in known:
         if not any(str(c.get("id")) == key for c in data.get("comments") or []):
             del_c.append(f"- [id {key}] removed (text is no longer available)")
@@ -574,6 +652,8 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
         author = (review.get("user") or {}).get("login")
         if own_post(ident, author, review.get("body")):
             continue
+        if other_people_noise(ident, author, review.get("body"), cfg):
+            continue
         now_hash = sha16(review.get("body") or "")
         now_state = review.get("state") or ""
         if key not in known_r:
@@ -582,14 +662,14 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
                              f"{review.get('submitted_at') or ''}: [AI reviewer body collapsed]")
             else:
                 new_r.append(f"- [id {key}] @{author} {now_state} at {review.get('submitted_at') or ''}:\n"
-                             + clip(review.get("body") or "", REVIEW_CHARS))
+                             + clip(review.get("body") or "", cfg["body"]))
         else:
             was = known_r[key]
             if (was.get("s") or "") != now_state:
                 changed_r.append(f"- [id {key}] @{author} state changed {was.get('s') or '?'} -> {now_state}")
             elif (was.get("h") or "") != now_hash:
                 edited_r.append(f"- [id {key}] @{author} review body edited:\n"
-                                + clip(review.get("body") or "", REVIEW_CHARS))
+                                + clip(review.get("body") or "", cfg["body"]))
     for key in known_r:
         if not any(str(r.get("id")) == key for r in data.get("reviews") or []):
             del_r.append(f"- [id {key}] removed")
@@ -605,13 +685,15 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
         author = (comment.get("user") or {}).get("login")
         if own_post(ident, author, comment.get("body")):
             continue
+        if other_people_noise(ident, author, comment.get("body"), cfg):
+            continue
         where = f"{comment.get('path') or '?'}" + (f":{comment.get('line')}" if comment.get("line") else "")
         if key not in known_i:
             new_i.append(f"- [id {key}] @{author} on {where} at {comment.get('created_at') or ''}:\n"
-                         + clip(comment.get("body") or "", INLINE_CHARS))
+                         + clip(comment.get("body") or "", cfg["body"]))
         elif (known_i[key].get("u") or "") != (comment.get("updated_at") or comment.get("created_at") or ""):
             edited_i.append(f"- [id {key}] @{author} edited on {where}:\n"
-                            + clip(comment.get("body") or "", INLINE_CHARS))
+                            + clip(comment.get("body") or "", cfg["body"]))
     for key in known_i:
         if not any(str(c.get("id")) == key for c in data.get("inline") or []):
             del_i.append(f"- [id {key}] removed")
@@ -645,6 +727,7 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
 
 def render_discussion_delta(data: dict, cursor: dict, ident: Identities) -> tuple[str, int]:
     disc = data["discussion"]
+    cfg = context_config()
     sections: list[str] = []
     items = 0
 
@@ -674,7 +757,7 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities) -> tupl
     section("Thread metadata", meta)
 
     if (cursor.get("body_h") or "") != sha16(disc.get("body") or ""):
-        section("Discussion body was edited (current text)", [clip(disc.get("body") or "", BODY_CHARS)])
+        section("Discussion body was edited (current text)", [clip(disc.get("body") or "", cfg["body"])])
 
     known = cursor.get("comments") or {}
     pool: list[dict] = []
@@ -687,12 +770,15 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities) -> tupl
         author = (comment.get("author") or {}).get("login")
         if own_post(ident, author, comment.get("body")):
             continue
+        if other_people_noise(ident, author, comment.get("body"), cfg):
+            continue
         if key not in known:
-            new_c.append(f"- [id {key}] @{author} at {comment.get('createdAt') or ''}:\n"
-                         + clip(comment.get("body") or "", COMMENT_CHARS))
+            new_c.append(f"- [{comment.get('id') or '?'}] @{author} at "
+                         f"{comment.get('createdAt') or ''}:\n"
+                         + clip(comment.get("body") or "", cfg["body"]))
         elif (known[key].get("u") or "") != (comment.get("updatedAt") or comment.get("createdAt") or ""):
-            edited_c.append(f"- [id {key}] @{author} edited:\n"
-                            + clip(comment.get("body") or "", COMMENT_CHARS))
+            edited_c.append(f"- [{comment.get('id') or '?'}] @{author} edited:\n"
+                            + clip(comment.get("body") or "", cfg["body"]))
     for key in known:
         if not any(str(c.get("databaseId") or c.get("id")) == key for c in pool):
             deleted_c.append(f"- [id {key}] removed (text is no longer available)")
@@ -711,6 +797,68 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities) -> tupl
         "",
     ]
     return "\n".join(header + sections), items
+
+
+def render_called_in(repo: str, trigger: dict | None) -> str:
+    """The review and thread an inline review-comment summon lives in.
+
+    Fetches only when the trigger comment is a PR review comment; any failure
+    returns empty (the caller then renders the ordinary timeline, which still
+    carries the comment).
+    """
+    cid = str((trigger or {}).get("comment_id") or "")
+    if not cid.isdigit():
+        return ""
+    try:
+        comment = gh_json("api", f"repos/{repo}/pulls/comments/{cid}")
+    except RuntimeError:
+        return ""
+    if not isinstance(comment, dict):
+        return ""
+    match = re.search(r"/pulls/(\d+)$", comment.get("pull_request_url") or "")
+    if not match:
+        return ""
+    number = match.group(1)
+    review: dict = {}
+    review_id = comment.get("pull_request_review_id")
+    if review_id:
+        try:
+            got = gh_json("api", f"repos/{repo}/pulls/{number}/reviews/{review_id}")
+            review = got if isinstance(got, dict) else {}
+        except RuntimeError:
+            review = {}
+    try:
+        all_comments = fetch_all(f"repos/{repo}/pulls/{number}/comments", max_pages=5)
+    except RuntimeError:
+        all_comments = [comment]
+    by_id = {c.get("id"): c for c in all_comments if isinstance(c, dict)}
+
+    def thread_root(item: dict) -> object:
+        seen = 0
+        while item.get("in_reply_to_id") and item["in_reply_to_id"] in by_id and seen < 20:
+            item = by_id[item["in_reply_to_id"]]
+            seen += 1
+        return item.get("id")
+
+    root_id = thread_root(comment)
+    thread = [c for c in all_comments if isinstance(c, dict) and thread_root(c) == root_id]
+    lines = ["# THE REVIEW YOU WERE CALLED IN", ""]
+    if review:
+        lines.append(f"Review [id {review.get('id')}] by "
+                     f"@{(review.get('user') or {}).get('login') or '?'} "
+                     f"({review.get('state') or '?'}) at {review.get('submitted_at') or ''}:")
+        body = clip(review.get("body") or "", REVIEW_CHARS).strip()
+        if body:
+            lines.append(body)
+        lines.append("")
+    where = f"{comment.get('path') or '?'}:{comment.get('line') or comment.get('original_line') or '?'}"
+    lines.append(f"## The thread you were called in ({where})")
+    for item in thread:
+        mark = "  <- THE COMMENT YOU WERE CALLED IN" if str(item.get("id")) == cid else ""
+        lines.append(f"- [id {item.get('id')}] @{(item.get('user') or {}).get('login') or '?'} "
+                     f"at {item.get('created_at') or ''}:{mark}")
+        lines.append(clip(item.get("body") or "", INLINE_CHARS))
+    return "\n".join(lines)
 
 
 def read_json(path: str) -> dict | None:
@@ -797,10 +945,13 @@ def main(argv: list[str]) -> int:
                         f"in {args.repo}")
         Path(args.identity_out).write_text(identity + "\n", encoding="utf-8")
 
+    called_in = render_called_in(args.repo, trigger) if args.type == "pr" else ""
     if args.full_out:
         Path(args.full_out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.full_out).write_text(render_full(args.type, data, ident).rstrip() + "\n",
-                                       encoding="utf-8")
+        full_text = render_full(args.type, data, ident).rstrip()
+        if called_in:
+            full_text = called_in + "\n\n" + full_text
+        Path(args.full_out).write_text(full_text + "\n", encoding="utf-8")
 
     usable = cursor_usable(cursor, args.type)
     timeline = ""
@@ -817,6 +968,8 @@ def main(argv: list[str]) -> int:
     else:
         timeline = render_full(args.type, data, ident)
         status["mode"] = "full"
+    if called_in:
+        timeline = called_in + "\n\n" + timeline
 
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -827,7 +980,7 @@ def main(argv: list[str]) -> int:
         requests.append(f"- {trigger_line}")
     extras = collect_requests(args.type, data, cursor if usable else None, ident)
     for line in extras:
-        if trigger_comment and trigger_comment in line:
+        if trigger_comment and f"[id {trigger_comment}]" in line:
             continue
         requests.append(line)
     if args.requests:
