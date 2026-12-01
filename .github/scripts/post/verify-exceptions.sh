@@ -44,7 +44,7 @@ if printf '%s' "$section" | grep -qF '[AI to complete'; then
   fail "The Exceptions section still holds its template placeholder; it was not ruled on."
 fi
 
-accepted=$(printf '%s' "$section" | grep -cE '\*\*Ruling:\*\*[[:space:]]*\*\*Accepted\*\*' || true)
+accepted=$(printf '%s' "$section" | grep -cE '\*\*Ruling:\*\*[[:space:]]*\*\*Accepted\.?\*\*' || true)
 rulings=$(printf '%s' "$section" | grep -c 'Ruling:' || true)
 if [ "$rulings" -eq 0 ]; then
   # No ruling line: only ruling-shaped text (a citation or a bare acceptance)
@@ -54,25 +54,39 @@ if [ "$rulings" -eq 0 ]; then
   fi
   exit 0
 fi
-if [ "$accepted" -gt 0 ] && ! printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*[[:space:]]*@[A-Za-z0-9-]+[[:space:]]+https://github\.com/[^[:space:]]+/issues/comments/[0-9]+'; then
+if [ "$accepted" -gt 0 ] && ! printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*[[:space:]]*@[A-Za-z0-9-]+[[:space:]]+https://github\.com/[^[:space:]#]+(#issuecomment-[0-9]+|/issues/comments/[0-9]+)'; then
   fail "An exception is accepted without a cited waiver comment (**Waiver:** @login <comment-url> \"<quote>\"). Provenance missing."
 fi
 
-roster=",$(tr -s '[:space:],;' ',' < "$ROSTER" | sed 's/^,//;s/,$//'),"
+# The roster file may separate logins with commas, semicolons or newlines,
+# in any case; normalize to ",login,login,".
+roster=",$(tr -s '[:space:],;' '\n' < "$ROSTER" | tr 'A-Z' 'a-z' | awk 'NF' | paste -sd ', ' -),"
+roster=",$(printf '%s' "$roster" | tr -d ' ' | sed 's/^,//;s/,$//'),"
 on_roster() { case "$roster" in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
 verified=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   login=$(printf '%s' "$line" | sed -nE 's/.*\*\*Waiver:\*\*[[:space:]]*@([A-Za-z0-9-]+).*/\1/p' | tr 'A-Z' 'a-z')
-  url=$(printf '%s' "$line" | grep -oE 'https://github\.com/[^[:space:]]+/issues/comments/[0-9]+' | head -1)
+  # GitHub prints a PR comment as .../pull/N#issuecomment-ID and an issue
+  # comment as .../issues/comments/ID; both name a comment id.
+  if url=$(printf '%s' "$line" | grep -oE 'https://github\.com/[^[:space:]#]+/issues/comments/[0-9]+' | head -1) && [ -n "$url" ]; then
+    cid=${url##*/}
+    owner_repo=${url#https://github.com/}; owner_repo=${owner_repo%/issues/comments/*}
+  elif anchor=$(printf '%s' "$line" | grep -oE 'https://github\.com/[^[:space:]#]+#issuecomment-[0-9]+' | head -1) && [ -n "$anchor" ]; then
+    url=$anchor
+    cid=${anchor##*#issuecomment-}
+    owner_repo=${anchor#https://github.com/}; owner_repo=${owner_repo%%/*}
+    owner_repo="${owner_repo}/$(printf '%s' "${anchor#https://github.com/}" | cut -d/ -f2)"
+  else
+    url=""
+  fi
   # The quote is the first quoted span after the URL; a ruling may follow it.
-  quote=$(printf '%s' "$line" | sed -nE 's@.*issues/comments/[0-9]+[^"]*"(([^"]|\\")*)".*@\1@p' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
+  rest=$(printf '%s' "$line" | sed -E 's@^.*https://github\.com/[^[:space:]#]+(#issuecomment-[0-9]+|/issues/comments/[0-9]+)@@')
+  quote=$(printf '%s' "$rest" | sed -nE 's@^[^"]*"([^"]*)".*@\1@p' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
   [ -n "$login" ] || fail "A waiver line names no login."
   [ -n "$url" ] || fail "The waiver from @$login names no comment URL."
   [ -n "$quote" ] || fail "The waiver from @$login carries no quoted text."
-  owner_repo=${url#https://github.com/}; owner_repo=${owner_repo%/issues/comments/*}
-  cid=${url##*/issues/comments/}; cid=${cid%%[?]*}
   case "$cid" in ''|*[!0-9]*) fail "The waiver from @$login names a malformed comment URL." ;; esac
   on_roster "$login" || fail "The waiver author @$login is not on the trusted roster."
   # One JSON response for both fields: a body with tabs or line breaks must

@@ -3545,6 +3545,15 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
   check "rules: a prose roster word is not a waiver login" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @trusted (C-1).
 **Ruling:** **Accepted**.')"
+  # GitHub prints a PR comment as .../pull/N#issuecomment-ID; that shape must
+  # verify too, and a period inside the bold Accepted must still count.
+  check "rules: a pull-anchor waiver URL verifies" "0" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/pull/7#issuecomment-55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted.** - maintainer call.')"
+  check "rules: the roster pipeline keeps logins apart" "2" \
+    "$(printf 'mirrobot-agent, mirrowel\n' | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u | wc -l | tr -d ' ')"
+  check "rules: the lane builds the roster one login per line" yes \
+    "$(grep -qF "tr ',;' '\n\n' | tr -d ' \t\r'" "$W" && echo yes || echo no)"
 
   # Client: the request file travels to the dispatch, bounded.
   req_file="$T/req.md"; printf 'Please accept C-1.\n' > "$req_file"

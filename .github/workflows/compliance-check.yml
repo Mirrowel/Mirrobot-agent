@@ -1368,11 +1368,12 @@ jobs:
           fi
           roster_file=/tmp/exception-roster.txt
           EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash /tmp/fetch-roster.sh --print \
-            | tr ',;' '\n\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
+            | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
           if [ ! -s "$roster_file" ]; then
             echo "::error::The trusted roster is empty or unreadable; an accepted exception cannot be verified."
             exit 1
           fi
+          echo "roster for exception provenance: $(wc -l < "$roster_file") login(s)"
           printf '%s\n' "$current_body" > /tmp/compliance-report-body.md
           bash /tmp/post/verify-exceptions.sh --report /tmp/compliance-report-body.md --roster "$roster_file"
 
