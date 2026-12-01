@@ -3882,6 +3882,19 @@ tc.gh_json = tail_gh
 items, trunc_flag = tc.fetch_latest("repos/o/r/pulls/1/reviews", 100)
 tc.gh_json = orig_tail; tc.last_page = orig_latest
 emit("reviews come from the last page, never the first", "yes" if calls and all("page=14" in c for c in calls) and trunc_flag else "no")
+# The Link page number is in the probe's page units: a per_page=1 probe would
+# name a page that does not exist at per_page=100 and empty the window.
+import inspect
+src_last = inspect.getsource(tc.last_page)
+emit("the last-page probe asks for 100 per page", "yes" if "per_page=100" in src_last and "per_page=1}" not in src_last and "per_page=1\"" not in src_last else "no")
+# A short collection has no rel="last" link: fall back to one full read, not
+# an empty "truncated" window.
+tc.last_page = lambda path: None
+orig_gh_fn = tc.gh
+tc.gh = lambda *a, **k: json.dumps([[{"id": 5}, {"id": 6}]])
+items2, trunc2 = tc.fetch_latest("repos/o/r/issues/1/timeline", 300)
+emit("a short collection reads whole and is not truncated", "yes" if len(items2) == 2 and not trunc2 else "no")
+tc.last_page = orig_latest; tc.gh_json = orig_tail; tc.gh = orig_gh_fn
 # discussion: category and accepted answer
 disc2 = dict(disc, isAnswered=True, answer={"id": "ans2"}, category={"name": "Q&A", "isAnswerable": True})
 dcursor2 = dict(dcursor, category="General", answered=True, answer="ans1")

@@ -343,9 +343,9 @@ def fetch_newest_comments(path: str, total: int | None,
 
 
 def last_page(path: str) -> int | None:
-    """The last page number from the Link header, or None when absent."""
+    """The last page number at per_page=100 from the Link header, or None."""
     sep = "&" if "?" in path else "?"
-    proc = subprocess.run(["gh", "api", "-i", f"{path}{sep}per_page=1"],
+    proc = subprocess.run(["gh", "api", "-i", f"{path}{sep}per_page=100"],
                           capture_output=True, timeout=120)
     text = (proc.stdout or b"").decode("utf-8", "replace")
     match = re.search(r'[?&]page=(\d+)>;\s*rel="last"', text)
