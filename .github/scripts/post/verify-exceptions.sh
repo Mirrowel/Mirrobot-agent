@@ -47,8 +47,10 @@ fi
 accepted=$(printf '%s' "$section" | grep -cE '\*\*Ruling:\*\*[[:space:]]*\*\*Accepted\*\*' || true)
 rulings=$(printf '%s' "$section" | grep -c 'Ruling:' || true)
 if [ "$rulings" -eq 0 ]; then
-  if printf '%s' "$section" | grep -qiE 'accepted|waiver|request'; then
-    fail "The Exceptions section mentions a request, a waiver or an acceptance without a Ruling line."
+  # No ruling line: only ruling-shaped text (a citation or a bare acceptance)
+  # is a problem; prose that merely says "waiver request" is not.
+  if printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*|\*\*Request:\*\*|\*\*Accepted\*\*|Ruling:'; then
+    fail "The Exceptions section cites a waiver or request, or states an acceptance, without a Ruling line."
   fi
   exit 0
 fi

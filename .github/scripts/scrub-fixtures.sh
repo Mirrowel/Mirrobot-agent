@@ -3514,7 +3514,7 @@ EXCGH
     echo $?
   }
   none='### ⚖️ Exceptions
-None.'
+None. The new maintainer comment is a confirmation, not a waiver request; no finding requires an exception.'
   quoted='### ⚖️ Exceptions
 **Request:** "accept C-1" (C-1).
 **Ruling:** **Denied** - no maintainer asked for this.'
