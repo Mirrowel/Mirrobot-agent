@@ -240,14 +240,22 @@ def _root_session(archive: dict) -> str:
     raise RuntimeError("archive has no root session")
 
 
+def safe_id(value: object) -> str:
+    """A session or run id from an archive, validated before it becomes a path."""
+    text = str(value or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", text) or text in (".", ".."):
+        raise RuntimeError(f"archive carries an unsafe id: {text[:40]!r}")
+    return text
+
+
 def _import(archive: dict, opencode: str, workdir: Path) -> str:
     """Import every session in the archive; return the verified root id."""
     sessions = archive.get("sessions") or {}
     if not sessions:
         raise RuntimeError("archive holds no sessions")
-    root = _root_session(archive)
+    root = safe_id(_root_session(archive))
     # Root first, then the rest; import has no parent foreign key.
-    order = [root] + [sid for sid in sessions if sid != root]
+    order = [root] + [safe_id(sid) for sid in sessions if sid != root]
     for sid in order:
         path = workdir / f"{sid}.json"
         path.write_text(json.dumps(sessions[sid], ensure_ascii=False), encoding="utf-8")
@@ -390,7 +398,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 cursor_out.write_text(json.dumps(cursor) + "\n", encoding="utf-8")
             if out:
                 out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_text(root + "\n", encoding="utf-8")
+                out.write_text(safe_id(root) + "\n", encoding="utf-8")
             _write_status(status_out, True, True, has_cursor, "")
             print(f"state: restored {root} from {name}")
             print(f"cursor: {'present' if has_cursor else 'absent'}")

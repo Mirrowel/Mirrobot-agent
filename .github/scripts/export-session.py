@@ -254,6 +254,9 @@ def fetch_dist(ref: str, workdir: Path) -> Path | None:
                 parts = n.split("/")[strip:]
                 if not parts:
                     continue
+                if any(p in ("..", "") or ":" in p or p.startswith("/") for p in parts) \
+                        or n.startswith("/"):
+                    raise RuntimeError(f"dist zip has an unsafe entry: {n[:80]}")
                 dest = dist.joinpath(*parts)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(z.read(n))

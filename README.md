@@ -183,13 +183,13 @@ Open an issue, open a PR, or comment `@mirrobot-agent hello`; within about a min
 
 Two systems with two different jobs:
 
-**Triggers, what summons the agent.** The default words are `@mirrobot`, `@mirrobot-agent`, `/mirrobot-review`, and `/mirrobot-check`. They all come from one variable. `BOT_TRIGGERS` holds plain names, and each name expands into a mention plus two commands. Concretely, the default value:
+**Triggers, what summons the agent.** The default words are `@mirrobot`, `@mirrobot-agent`, and `/mirrobot-check`. They all come from one variable. `BOT_TRIGGERS` holds plain names, and each name expands into a mention plus a compliance command. Concretely, the default value:
 
 ```
 BOT_TRIGGERS = "mirrobot, mirrobot-agent"
 ```
 
-makes the agent answer to `@mirrobot` and `@mirrobot-agent`, run a review for `/mirrobot-review` *and* `/mirrobot-agent-review`, and run compliance for `/mirrobot-check` and `/mirrobot-agent-check`. Renaming works the same way: set `BOT_TRIGGERS="acme"` and the bot answers to `@acme`, `/acme-review`, `/acme-check`, and the mirrobot words stop routing (setting the variable replaces the defaults). When the variable is unset, the names come from the bot's own identity, so an account-mode install answers to its account name.
+makes the agent answer to `@mirrobot` and `@mirrobot-agent` (a review is a request in natural language: "please review this"), and run compliance for `/mirrobot-check` and `/mirrobot-agent-check`. Renaming works the same way: set `BOT_TRIGGERS="acme"` and the bot answers to `@acme` and `/acme-check`, and the mirrobot words stop routing (setting the variable replaces the defaults). When the variable is unset, the names come from the bot's own identity, so an account-mode install answers to its account name.
 
 **Identity, who the agent *is*.** When the agent asks "did I write this review?" (loop guards, review attribution, footer verification), it compares against its logins: whatever you put in the `BOT_IDENTITIES` variable, plus (in account mode) the account name it detects live from its token. If neither exists, the stock names apply. "mirrobot" is the agent's *name*, not an identity: a user who happens to be named `mirrobot` is never treated as the agent itself. Bootstrap seeds both variables.
 
@@ -279,7 +279,7 @@ Per-workflow docs, triggers, knobs, failure meanings, test recipes: [docs/workfl
 3. **Ready to merge** → `/mirrobot-check` → compliance audit → status goes 🟢 (clean, or warnings, read the description) or 🔴 (blocking)
 4. **Merge**: ask the agent and it will merge *after* its own safety review and after reading the compliance description, not merely because the status is green
 
-The review-request button works too: on repos with the platform, requesting a review from the agent's identity triggers an instant review (same path as `/mirrobot-review`).
+The review-request button works too: on repos with the platform, requesting a review from the agent's identity triggers an instant review (the same path as a PR that gains the `Agent Monitored` label).
 
 ### The strategies behind a reply
 

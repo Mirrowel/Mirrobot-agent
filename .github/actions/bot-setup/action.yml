@@ -466,6 +466,7 @@ runs:
           ] | unique | .[]
         '
         for cred_source in "$HOME/.config/opencode/opencode.json" \
+                           "$HOME/.config/cortexkit/magic-context.jsonc" \
                            "$HOME/.local/share/opencode/auth.json" \
                            "$HOME/.config/opencode/auth.json"; do
           [ -f "$cred_source" ] || continue

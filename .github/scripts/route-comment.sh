@@ -10,7 +10,7 @@
 # Contract:
 #   stdin : the raw comment body
 #   $1    : "true" | "false" — is the thread a pull request?
-#   stdout: zero or more of  review | compliance | reply  (space-separated)
+#   stdout: zero or more of  compliance | reply  (space-separated)
 #   exit  : 0 always (a no-trigger comment is a normal outcome)
 #
 # Semantics:
@@ -36,9 +36,9 @@ clean=$(awk '
 # ── Trigger matrix (single source: the stems) ───────────────────────────────
 # BOT_TRIGGER_STEMS is a comma list of RAW names (no @ or / prefixes) — set
 # by bot-config.sh from the BOT_TRIGGERS variable, the resolved identities,
-# or the mirrobot fallback. Every stem derives: an @<stem> mention, a
-# /<stem>-review and a /<stem>_review command, and a /<stem>-check +
-# /<stem>_check command. Stems are regex-escaped, matched case-insensitively
+# or the mirrobot fallback. Every stem derives: an @<stem> mention, and a
+# /<stem>-check + /<stem>_check command. Stems are regex-escaped, matched
+# case-insensitively
 # (loose substring, identical to the original contains() guards).
 routes=""
 stems="${BOT_TRIGGER_STEMS:-mirrobot,mirrobot-agent}"

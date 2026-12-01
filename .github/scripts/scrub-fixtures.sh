@@ -1315,7 +1315,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf carries the keep folder"          "$(grep -q -- '--keep-dir /tmp/mirrobot-keep' "$WFF" && echo yes || echo no)"
     row yes "state: $wf serializes per thread without cancelling" "$(grep -q 'cancel-in-progress: false' "$WFF" && grep -q 'thread-' "$WFF" && echo yes || echo no)"
     row yes "state: $wf verifies review footers"          "$(grep -q 'Verify review footers' "$WFF" && grep -q 'EXPECTED_TAG=.<!-- mirrobot:review -->' "$WFF" && echo yes || echo no)"
-    row yes "state: the footer verifier is review-turn only" "$(grep -q "TURN_REASON == 'review' || env.TURN_REASON == 'sync'" "$WFF" && echo yes || echo no)"
+    row yes "state: the footer verifier covers every PR turn with a bodied review" "$(grep -qF 'map(select((.body // "") | gsub("\\s"; "") | length > 0))' "$WFF" && ! grep -q "TURN_REASON == 'review' || env.TURN_REASON == 'sync'" "$WFF" && echo yes || echo no)"
     row yes "state: the footer verifier reads every review page" "$(grep -A4 'reviews=\$(gh api' "$WFF" | grep -q -- '--paginate --slurp' && echo yes || echo no)"
     row yes "state: the turn prompt carries the requester line" "$(grep -q "envsubst '\$THREAD_IDENTITY \$REQUESTER_CONTEXT'" "$WFF" && echo yes || echo no)"
     row yes "prompt: the thread identity part is explicit" "$(grep -q 'You are the agent in this thread' "$SCRIPT_DIR/../../.github/prompts/parts/thread-identity.md" && grep -q 'WHO IS ASKING' "$SCRIPT_DIR/../../.github/prompts/parts/thread-identity.md" && echo yes || echo no)"
@@ -1329,6 +1329,10 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: no discussion title is written to the env" "$( ! grep -q 'DISCUSSION_TITLE=' "$WFF" && echo yes || echo no)"
     row yes "state: the job token can read discussions"     "$(grep -q 'discussions: read' "$WFF" && echo yes || echo no)"
     row yes "state: the guest review path is sanitized"     "$(grep -q 'rc_where=.*tr -d' "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
+    row yes "state: the thread lane prunes only a resumed session's archive" "$(grep -q "steps.state.outputs.resumed == 'true'" "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
+    row yes "state: the guest lane prunes only after a successful enveloped upload" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
+    row yes "state: the roster match is exact in the router and both stubs" "$(grep -c 'grep -qx "\$author_lc"' "$SCRIPT_DIR"/../workflows/agent-router.yml "$SCRIPT_DIR"/../workflows/review-comment-trigger.yml "$SCRIPT_DIR"/../workflows/review-comment-bridge.yml | awk -F: '{s+=$2} END {print (s==6)?"yes":"no"}')"
+    row yes "state: the hierarchy block renders on the first turn only" "$(grep -q '"$mode" = "full"' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q -- '--hierarchy-numbers' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
     row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
     row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
@@ -1342,7 +1346,10 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf fails closed on unresolved prompt placeholders" "$(grep -q 'unresolved placeholder in' "$WFF" && echo yes || echo no)"
     row yes "state: $wf records state status and cursor" "$(grep -q -- '--status-out /tmp/state-status.json' "$WFF" && grep -q -- '--cursor-out /tmp/state-cursor.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf warns when state existed but was lost" "$(grep -q 'could not be restored' "$WFF" && grep -q 'expired (30-day retention)' "$WFF" && echo yes || echo no)"
-    row yes "state: $wf builds the change delta"         "$(grep -q 'Build change delta' "$WFF" && grep -q 'build-delta.sh' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf builds the change delta"         "$(grep -q 'Build change delta' "$WFF" && grep -q 'thread_context.py' "$WFF" && grep -q -- '--lane compliance' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf prunes only a resumed, uploaded, enveloped archive" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$WFF" && grep -q "steps.state.outputs.resumed == 'true'" "$WFF" && echo yes || echo no)"
+    row yes "state: $wf archives the cursor only after a successful turn" "$(grep -q "steps.turn.outcome.*success.*state-cursor-next.json" "$WFF" && echo yes || echo no)"
+    row yes "state: $wf verifies exception provenance against the API" "$(grep -q 'verify-exceptions.sh' "$WFF" && ! grep -q 'grep -qiw' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
@@ -2760,7 +2767,7 @@ SECTION_NAME='diff split-not-truncate (DIFF_SPLIT_BYTES replaced DIFF_MAX_BYTES)
 sec_24_diff_split_not_truncate_diff_split_bytes() {
 ROW_MODE=1
 check "split: no truncation path in any workflow" none \
-  "$(grep -l 'DIFF TRUNCATED' "$SCRIPT_DIR"/../workflows/pr-review.yml "$SCRIPT_DIR"/../workflows/bot-reply.yml "$SCRIPT_DIR"/../workflows/compliance-check.yml 2>/dev/null | wc -l | tr -d ' ' | sed 's/^0$/none/;t;s/.*/FOUND/')"
+  "$(grep -l 'DIFF TRUNCATED' "$SCRIPT_DIR"/../workflows/thread-turn.yml "$SCRIPT_DIR"/../workflows/compliance-check.yml "$SCRIPT_DIR"/../workflows/bot-reply-guest.yml 2>/dev/null | wc -l | tr -d ' ' | sed 's/^0$/none/;t;s/.*/FOUND/')"
 check "split: the kit defaults to the 1MB part size" yes \
   "$(grep -q 'DIFF_SPLIT_BYTES:-1000000' "$SCRIPT_DIR/generate-review-kit.sh" && echo yes || echo no)"
 check "split: no DIFF_MAX_BYTES residue" no \
@@ -3469,10 +3476,12 @@ sec_48_compliance_rules() {
   check "rules: FILE_GROUPS_JSON is gone from the lane" "0" "$(grep -c 'FILE_GROUPS' "$W" || true)"
   check "rules: the dispatch carries an exception request" yes \
     "$(grep -q '^      request:' "$W" && grep -q 'inputs.request' "$W" && echo yes || echo no)"
-  check "rules: the verifier demands request and waiver provenance" yes \
-    "$(grep -q 'Exception provenance' "$W" && grep -q 'Waiver:' "$W" && echo yes || echo no)"
+  check "rules: the verifier delegates provenance to the API" yes \
+    "$(grep -q 'verify-exceptions.sh' "$W" && grep -q 'fetch-roster.sh --print' "$W" && echo yes || echo no)"
   check "rules: the report template carries the Exceptions section" yes \
     "$(grep -q '### ⚖️ Exceptions' "$W" && echo yes || echo no)"
+  check "rules: the template placeholder carries no ruling markers" yes \
+    "$(grep -q 'rule on each exception request or maintainer waiver here' "$W" && ! grep -q 'write `\*\*Request:\*\* <quote>`' "$W" && echo yes || echo no)"
   check "rules: older reports are clipped into the history" yes \
     "$(grep -q 'COMPLIANCE_HISTORY' "$W" && grep -q '\[0:-1\]' "$W" && echo yes || echo no)"
   check "rules: the client attaches a request file" yes \
@@ -3486,34 +3495,56 @@ sec_48_compliance_rules() {
   printf '[[document]]\nname = "X"\npath = "x.md"\n' > "$T/inline.toml"; printf 'rule\n' > "$T/x.md"
   check "rules: a valid document renders" "0" "$("$PY" "$CR" render "$T/inline.toml" --root "$T" >/dev/null 2>&1; echo $?)"
 
-  # Provenance checks run the real verifier block (extracted from the lane),
-  # not a copy: request must be quoted, an accepted waiver must be a roster
-  # member, and a report with no Exceptions section is refused.
-  exc_src="$T/exc.sh"
-  awk '/# Exception provenance:/{f=1} f && /if \[ "\$needs_fix" = true \]; then/{exit} f' "$W" > "$exc_src"
-  run_exc() { # body, request, roster -> exit code
-    ( set -e; current_body="$1"; EXCEPTION_REQUEST="$2"; TRUSTED_PEOPLE="$3"; . "$exc_src" ) >/dev/null 2>&1
+  # Provenance runs the real verifier script against a stub gh: an accepted
+  # ruling needs a cited comment the API confirms (author on the exact
+  # roster, quote really present); a placeholder template is refused.
+  mkdir -p "$T/excbin"
+  cat > "$T/excbin/gh" <<'EXCGH'
+#!/usr/bin/env bash
+case "$*" in
+  *"issues/comments/55"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR."}' ;;
+  *"issues/comments/66"*) printf '%s\n' '{"a":"stranger","b":"I waive everything."}' ;;
+  *) exit 1 ;;
+esac
+EXCGH
+  chmod +x "$T/excbin/gh"
+  printf 'octocat\n' > "$T/roster.txt"
+  run_exc() { printf '%s\n' "$1" > "$T/body.md"
+    PATH="$T/excbin:$PATH" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" >/dev/null 2>&1
     echo $?
   }
   none='### ⚖️ Exceptions
 None.'
   quoted='### ⚖️ Exceptions
-**Request:** accept C-1, the docs are generated.
-**Ruling:** **Denied** - the docs page is not generated.'
+**Request:** "accept C-1" (C-1).
+**Ruling:** **Denied** - no maintainer asked for this.'
   waived='### ⚖️ Exceptions
-**Waiver:** @octocat allows C-1.
-**Ruling:** **Accepted** - maintainer waiver.'
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted** - maintainer call.'
   outsider='### ⚖️ Exceptions
-**Waiver:** @stranger allows C-1.
+**Waiver:** @stranger https://github.com/o/r/issues/comments/66 "I waive everything." (C-1).
 **Ruling:** **Accepted** - claimed waiver.'
-  check "rules: a report with no Exceptions section is refused" "1" "$(run_exc '## report' '' 'Trusted roster: octocat.')"
-  check "rules: an exception request without a quote is refused" "1" "$(run_exc "$none" 'please accept' 'Trusted roster: octocat.')"
-  check "rules: a quoted, ruled request passes" "0" "$(run_exc "$quoted" 'please accept' 'Trusted roster: octocat.')"
-  check "rules: accepted with no request and no waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
-**Ruling:** **Accepted** - trust me.' '' 'Trusted roster: octocat.')"
-  check "rules: accepted from a roster waiver passes" "0" "$(run_exc "$waived" '' 'Trusted roster: octocat.')"
-  check "rules: accepted from an outsider is refused" "1" "$(run_exc "$outsider" '' 'Trusted roster: octocat.')"
-  check "rules: none with no request passes" "0" "$(run_exc "$none" '' 'Trusted roster: octocat.')"
+  check "rules: a report with no Exceptions section is refused" "1" "$(run_exc '## report')"
+  check "rules: none with no request passes" "0" "$(run_exc "$none")"
+  check "rules: a denied request passes without a waiver" "0" "$(run_exc "$quoted")"
+  check "rules: accepted with no cited waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Accepted** - trust me.')"
+  check "rules: an accepted request with no maintainer comment behind it is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Request:** "accept C-1".
+**Ruling:** **Accepted** - the request asked for it.')"
+  check "rules: accepted from a roster waiver passes" "0" "$(run_exc "$waived")"
+  check "rules: accepted from an outsider is refused" "1" "$(run_exc "$outsider")"
+  check "rules: a login that differs from the comment author is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/66 "I waive everything." (C-1).
+**Ruling:** **Accepted**.')"
+  check "rules: a misquoted waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-2 is fine too" (C-1).
+**Ruling:** **Accepted**.')"
+  check "rules: the unfilled template is refused" "1" "$(run_exc '### ⚖️ Exceptions
+[AI to complete: rule on each exception request or maintainer waiver here, then remove this line]')"
+  check "rules: a prose roster word is not a waiver login" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @trusted (C-1).
+**Ruling:** **Accepted**.')"
 
   # Client: the request file travels to the dispatch, bounded.
   req_file="$T/req.md"; printf 'Please accept C-1.\n' > "$req_file"
@@ -3614,103 +3645,32 @@ FAILGH
   check "prune: a failed delete warns and exits 0" yes "$([ "$rc" = 0 ] && printf '%s' "$r" | grep -q 'could not delete' && echo yes || echo no)"
 
   # ---- delta: cursor diff, edits, deletions, force push, cursor round-trip ----
-  cat > "$T/bin/gh" <<'DELTAGH'
-#!/usr/bin/env bash
-echo "$*" >> "$GHLOG"
-case "$*" in
-  api\ repos/o/r/issues/12) cat "$FIX/issue.json" ;;
-  *"/issues/12/comments"*) cat "$FIX/comments.json" ;;
-  *"/pulls/12/reviews"*) cat "$FIX/reviews.json" ;;
-  *"/pulls/12/comments"*) cat "$FIX/review_comments.json" ;;
-  *"/issues/12/timeline"*) cat "$FIX/timeline.json" ;;
-  *"/compare/"*)
-    [ -n "${COMPARE_JSON:-}" ] && [ -s "${COMPARE_JSON:-}" ] && cat "$COMPARE_JSON" || exit 1 ;;
-  *) echo "stub: $*" >&2; exit 1 ;;
-esac
-DELTAGH
-  chmod +x "$T/bin/gh"
-  body_old="Original body text"
-  hash_old=$(printf %s "$body_old" | sha256sum | cut -c1-16 2>/dev/null || printf %s "$body_old" | shasum -a 256 | cut -c1-16)
-  cat > "$T/fix/issue.json" <<EOF
-{"title":"New title","body":"Rewritten body","state":"open","draft":false,
- "labels":[{"name":"bug"},{"name":"severity: minor"}],
- "base":{"ref":"main"},"pull_request":{}}
-EOF
-  cat > "$T/fix/comments.json" <<EOF
-[{"id":1,"user":{"login":"alice"},"created_at":"2026-11-30T10:00:00Z","updated_at":"2026-11-30T10:00:00Z","body":"unchanged old comment"},
- {"id":2,"user":{"login":"bob"},"created_at":"2026-11-30T10:05:00Z","updated_at":"2026-11-30T12:00:00Z","body":"edited comment text"},
- {"id":3,"user":{"login":"carol"},"created_at":"2026-11-30T13:00:00Z","updated_at":"2026-11-30T13:00:00Z","body":"brand new comment"}]
-EOF
-  cat > "$T/fix/reviews.json" <<EOF
-[{"id":9,"user":{"login":"dave"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-30T09:00:00Z","body":"was approved before"},
- {"id":10,"user":{"login":"erin"},"state":"APPROVED","submitted_at":"2026-11-30T14:00:00Z","body":"new approval"}]
-EOF
-  cat > "$T/fix/review_comments.json" <<EOF
-[{"id":11,"user":{"login":"frank"},"path":"a.py","line":3,"created_at":"2026-11-30T09:30:00Z","updated_at":"2026-11-30T11:30:00Z","body":"inline edited"},
- {"id":12,"user":{"login":"gina"},"path":"b.py","line":7,"created_at":"2026-11-30T15:00:00Z","updated_at":"2026-11-30T15:00:00Z","body":"inline new"}]
-EOF
-  cat > "$T/fix/timeline.json" <<EOF
-[{"id":99,"event":"commented","actor":{"login":"x"}},
- {"id":101,"event":"labeled","actor":{"login":"alice"},"label":{"name":"documentation"}},
- {"id":102,"event":"renamed","actor":{"login":"alice"},"rename":{"from":"Old title","to":"New title"}},
- {"id":103,"event":"head_ref_force_pushed","actor":{"login":"bob"}}]
-EOF
-  cat > "$T/fix/cursor.json" <<EOF
-{"v":1,"ts":"2026-11-30T08:00:00Z","head":"$old","title":"Old title","body_h":"$hash_old",
- "labels":["bug"],"state":"open","draft":false,"base":"main",
- "comments":{"1":{"u":"2026-11-30T10:00:00Z"},"2":{"u":"2026-11-30T10:05:00Z"},"5":{"u":"2026-11-30T09:00:00Z"}},
- "reviews":{"9":{"h":"aaaaaaaaaaaaaaaa","s":"APPROVED"}},
- "review_comments":{"11":{"u":"2026-11-30T09:30:00Z"}},
- "timeline":100}
-EOF
-  rm -f "$T/gh.log" "$T/delta.md" "$T/next.json"
-  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
-    --repo o/r --type pr --number 12 --head "$new" \
-    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed true 2>&1)
-  check "delta: builds on a resumed session" yes "$([ -s "$T/delta.md" ] && echo yes || echo no)"
-  check "delta: new comments are carried, unchanged ones are not" yes \
-    "$(grep -q 'brand new comment' "$T/delta.md" && ! grep -q 'unchanged old comment' "$T/delta.md" && echo yes || echo no)"
-  check "delta: edited comments show the current text" yes "$(grep -q 'edited comment text' "$T/delta.md" && echo yes || echo no)"
-  check "delta: deleted comments are named" yes "$(grep -q 'id 5.*removed' "$T/delta.md" && echo yes || echo no)"
-  check "delta: review state changes are reported" yes "$(grep -q 'APPROVED -> CHANGES_REQUESTED' "$T/delta.md" && echo yes || echo no)"
-  check "delta: new reviews and inline comments are carried" yes \
-    "$(grep -q 'new approval' "$T/delta.md" && grep -q 'inline new' "$T/delta.md" && echo yes || echo no)"
-  check "delta: edited inline comments show the current text" yes "$(grep -q 'inline edited' "$T/delta.md" && echo yes || echo no)"
-  check "delta: a rewritten branch is called out" yes "$(grep -q 'rewritten or force-pushed' "$T/delta.md" && echo yes || echo no)"
-  check "delta: title and label changes are reported" yes \
-    "$(grep -q 'title changed from "Old title" to "New title"' "$T/delta.md" && grep -q 'labels added: severity: minor' "$T/delta.md" && echo yes || echo no)"
-  check "delta: a body edit carries the new body" yes "$(grep -q 'Rewritten body' "$T/delta.md" && echo yes || echo no)"
-  check "delta: force-push and label events do not duplicate the diffs" yes \
-    "$(grep -q 'force-pushed the head' "$T/delta.md" && ! grep -q 'added label "documentation"' "$T/delta.md" && echo yes || echo no)"
-  check "delta: the next cursor carries the new head" "$new" "$(jq -r '.head' "$T/next.json" 2>/dev/null)"
-  check "delta: the next cursor carries the timeline high-water mark" "103" "$(jq -r '.timeline' "$T/next.json" 2>/dev/null)"
-  check "delta: the next cursor tracks the edited comment time" "2026-11-30T12:00:00Z" \
-    "$(jq -r '.comments["2"].u' "$T/next.json" 2>/dev/null)"
-
-  # Normal history: an ancestor compare lists the new commits.
-  cat > "$T/fix/compare.json" <<EOF
-{"status":"ahead","commits":[{"sha":"3333333333333333333333333333333333333333","commit":{"message":"fix: correct the parser\\n\\nbody"}}]}
-EOF
-  rm -f "$T/delta.md"
-  COMPARE_JSON="$T/fix/compare.json" PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" \
-    bash "$SCRIPT_DIR/build-delta.sh" --repo o/r --type pr --number 12 --head "$new" \
-    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed true >/dev/null 2>&1
-  check "delta: fast-forward commits are listed" yes \
-    "$(grep -q 'head moved' "$T/delta.md" && grep -q 'fix: correct the parser' "$T/delta.md" && echo yes || echo no)"
-
-  # No cursor: a full turn, but the cursor is still recorded.
-  rm -f "$T/delta.md" "$T/next.json"
-  r=$(PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
-    --repo o/r --type pr --number 12 --head "$new" \
-    --cursor "$T/missing.json" --out "$T/delta.md" --next "$T/next.json" --resumed true 2>&1)
-  check "delta: no cursor means no delta block" yes "$([ ! -s "$T/delta.md" ] && echo yes || echo no)"
-  check "delta: no cursor still records the next cursor" yes "$([ -s "$T/next.json" ] && echo yes || echo no)"
-  # Not resumed (state lost): a cursor is not used.
-  rm -f "$T/delta.md"
-  PATH="$T/bin:$PATH" GHLOG="$T/gh.log" FIX="$T/fix" bash "$SCRIPT_DIR/build-delta.sh" \
-    --repo o/r --type pr --number 12 --head "$new" \
-    --cursor "$T/fix/cursor.json" --out "$T/delta.md" --next "$T/next.json" --resumed false >/dev/null 2>&1
-  check "delta: a lost session produces no delta" yes "$([ ! -s "$T/delta.md" ] && echo yes || echo no)"
+  # The compliance delta is the shared thread_context engine. Its behavioral
+  # matrix is in the thread-lane probe (module-level, no stub binary: a bash
+  # stub on PATH is invisible to CreateProcess on Windows). Here the CLI is
+  # exercised on the one path that needs no gh at all: a fetch failure must
+  # still produce the three files and exit 0, never gating the turn.
+  cat > "$T/probe-cli.py" <<'PROBE'
+import json, os, pathlib, subprocess, sys, tempfile
+root = pathlib.Path(os.environ["REPO_ROOT"])
+with tempfile.TemporaryDirectory() as td:
+    env = dict(os.environ, PATH="", GH_TOKEN="")
+    r = subprocess.run([sys.executable, str(root / ".github/scripts/thread_context.py"),
+                        "--repo", "o/r", "--type", "pr", "--number", "12", "--lane", "compliance",
+                        "--no-hierarchy", "--out", f"{td}/delta.md", "--next", f"{td}/next.json",
+                        "--status-out", f"{td}/status.json"], env=env, capture_output=True)
+    status = json.loads(pathlib.Path(f"{td}/status.json").read_text())
+    out = pathlib.Path(f"{td}/delta.md").read_text()
+    print(f"cli-failure-exit0|{'yes' if r.returncode == 0 else 'no'}")
+    print(f"cli-failure-visible|{'yes' if status['mode'] == 'failed' and 'CONTEXT FETCH FAILED' in out else 'no'}")
+    print(f"cli-failure-no-cursor|{'yes' if not pathlib.Path(f"{td}/next.json").exists() else 'no'}")
+PROBE
+  out=$(REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)" PYTHONUTF8=1 "$PY" "$T/probe-cli.py" 2>&1 | tr -d '\r')
+  while IFS='|' read -r label value; do
+    [ -n "$label" ] || continue
+    case "$value" in yes|no) ;; *) echo "probe: $label|$value" >&2; continue ;; esac
+    check "delta: $label" yes "$value"
+  done <<< "$out"
 }
 if [ "$PARALLEL" = 1 ]; then
   ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then state_storage_section; fi
@@ -3847,6 +3807,86 @@ data2["comments"] = list(data["comments"]) + [{"id": 6, "user": {"login": "dev"}
     "updated_at": "2026-01-01T00:20:00Z"}]
 reqs3 = tc.collect_requests("pr", data2, old_cursor, ident)
 emit("a body id never becomes a request id", "yes" if any(r["id"] == "6" for r in reqs3) and not any(r["id"] == "999" for r in reqs3) else "no")
+
+# ---- delta coverage: own actions, PR state, review threads, events, hierarchy ----
+v2 = dict(old_cursor); v2["v"] = 2
+v2.update({"milestone": "", "merge": "CLEAN", "projects": [], "review_threads": {"11": {"r": False, "o": False}, "13": {"r": False, "o": False}},
+           "hierarchy": [{"number": 12, "parent": None, "subs": [], "blocked_by": [], "blocking": []}]})
+pr2 = dict(pr, milestone={"title": "v1"}, base={"ref": "dev"})
+inline = [
+    {"id": 11, "user": {"login": "dev"}, "path": "a.py", "line": 3, "created_at": "t", "updated_at": "t", "body": "open thread"},
+    {"id": 12, "user": {"login": "dev"}, "path": "b.py", "line": 7, "created_at": "t", "updated_at": "t", "body": "resolved thread"},
+    {"id": 13, "user": {"login": "dev"}, "path": "c.py", "line": 9, "created_at": "t", "updated_at": "t", "body": "outdated thread"},
+    {"id": 14, "user": {"login": "dev"}, "path": "d.py", "line": 9, "in_reply_to_id": 13, "created_at": "t", "updated_at": "t", "body": "reply in the outdated thread"},
+]
+threads = {"12": {"r": True, "o": False, "by": "x"}, "13": {"r": False, "o": True, "by": ""}}
+tl = [
+    {"id": 101, "event": "labeled", "actor": {"login": "maint"}, "label": {"name": "severity: minor"}},
+    {"id": 102, "event": "unlabeled", "actor": {"login": "mirrobot-agent"}, "label": {"name": "todo"}},
+    {"id": 103, "event": "milestoned", "actor": {"login": "maint"}, "milestone": {"title": "v1"}},
+    {"id": 104, "event": "merged", "actor": {"login": "mirrobot-agent"}},
+    {"id": 105, "event": "review_request_removed", "actor": {"login": "maint"}, "requested_reviewer": {"login": "dev"}},
+    {"id": 106, "event": "automatic_base_change_succeeded", "actor": {"login": "github"}},
+    {"id": 107, "event": "pinned", "actor": {"login": "maint"}},
+    {"id": 108, "event": "committed", "actor": {"login": "dev"}},
+]
+data3 = {"pr": pr2, "comments": comments, "reviews": [], "inline": inline, "timeline": tl,
+         "review_threads": threads, "projects": [["Roadmap", "In progress"]], "merge": {"s": "BEHIND"},
+         "truncated": {}}
+orig_cmp = tc.gh_json
+tc.gh_json = lambda *a, **k: {"status": "ahead", "commits": [
+    {"sha": "a" * 40, "author": {"login": "dev"}, "commit": {"message": "fix: parser"}},
+    {"sha": "b" * 40, "author": {"login": "mirrobot-agent"}, "commit": {"message": "chore: own push"}},
+]}
+d3, _ = tc.render_delta("pr", "o/r", data3, v2, "new", ident)
+tc.gh_json = orig_cmp
+emit("the agent's own commit is left out of the branch movement", "yes" if "fix: parser" in d3 and "own push" not in d3 else "no")
+emit("labels render as actor events, own label edits are dropped", "yes" if "@maint added the label `severity: minor`" in d3 and "todo" not in d3 else "no")
+emit("the base retarget is reported", "yes" if "base branch changed from main to dev" in d3 else "no")
+emit("the merge state transition is one line", "yes" if "merge state CLEAN -> BEHIND" in d3 else "no")
+emit("the milestone change is reported", "yes" if 'milestone changed from "none" to "v1"' in d3 else "no")
+emit("project membership is reported", "yes" if 'added to project "Roadmap"' in d3 else "no")
+emit("resolved threads are hidden and never announced", "yes" if "resolved thread" not in d3 and "resolved" not in d3.lower().replace("resolved threads", "") else "no")
+emit("outdated threads are hidden with a compact transition", "yes" if "outdated thread" not in d3 and "reply in the outdated thread" not in d3 and "[id 13] is outdated now" in d3 else "no")
+emit("a thread that was already hidden stays hidden with no line", "yes" if "[id 12]" not in d3 else "no")
+emit("the agent's own merge is not an event", "yes" if "merged the thread" not in d3 else "no")
+emit("review request removal, automatic retarget and pinning render", "yes" if all(x in d3 for x in ("removed the review request", "retargeted the base branch automatically", "pinned the thread")) else "no")
+emit("committed events stay silent", "yes" if "committed" not in d3 else "no")
+h = tc.hierarchy_delta(v2["hierarchy"], [{"number": 12, "parent": 5, "subs": [7], "blocked_by": [], "blocking": [9]}])
+emit("hierarchy changes are added/removed lines", "yes" if any("parent -> #5" in l for l in h) and any("sub-issue added: #7" in l for l in h) and any("blocks added: #9" in l for l in h) else "no")
+# called-in thread: shown regardless of its state
+full3 = tc.render_full("pr", data3, ident, called_in_root="12")
+emit("the called-in thread is shown even when resolved", "yes" if "resolved thread" in full3 else "no")
+emit("the full render hides resolved and outdated threads", "yes" if "outdated thread" not in full3.replace("resolved or outdated threads not shown", "") and "reply in the outdated thread" not in full3 else "no")
+# truncation: a capped timeline falls back to the net label diff and says so
+trunc = dict(data3); trunc["truncated"] = {"timeline": True}
+d4, _ = tc.render_delta("pr", "o/r", trunc, v2, "new", ident)
+emit("a truncated timeline notes the gap and drops per-event label lines", "yes" if "were not read" in d4 and "added the label" not in d4 else "no")
+# newest-window tail: the last page is read, not the first
+calls = []
+orig_latest = tc.last_page
+tc.last_page = lambda path: 14
+def tail_gh(*a, **k):
+    calls.append(a[1]); return [{"id": int(re.search(r"page=(\d+)", a[1]).group(1))}]
+orig_tail = tc.gh_json
+tc.gh_json = tail_gh
+items, trunc_flag = tc.fetch_latest("repos/o/r/pulls/1/reviews", 100)
+tc.gh_json = orig_tail; tc.last_page = orig_latest
+emit("reviews come from the last page, never the first", "yes" if calls and all("page=14" in c for c in calls) and trunc_flag else "no")
+# discussion: category and accepted answer
+disc2 = dict(disc, isAnswered=True, answer={"id": "ans2"}, category={"name": "Q&A", "isAnswerable": True})
+dcursor2 = dict(dcursor, category="General", answered=True, answer="ans1")
+dd2, _ = tc.render_discussion_delta({"discussion": disc2, "comments": dcomments}, dcursor2, ident)
+emit("discussion category and answer changes render", "yes" if "category changed from General to Q&A" in dd2 and "accepted answer changed" in dd2 else "no")
+# a v1 cursor is still usable and reports no false state change for the fields it lacks
+d5, _ = tc.render_delta("pr", "o/r", data3, old_cursor, "new", ident)
+emit("a v1 cursor reads cleanly with no invented merge line", "yes" if "merge state" not in d5 else "no")
+# compliance lane flags: the previous report and the trigger comment are carried elsewhere
+d6, _ = tc.render_delta("pr", "o/r", data, old_cursor, "new", ident,
+                        options={"drop_compliance": True, "exclude_comments": {"5"}})
+emit("compliance: the agent's own report is dropped from the delta", "yes" if "compliance report body" not in d6 else "no")
+emit("compliance: an excluded comment leaves no pointer", "yes" if "second request" not in d6 and "(the request above)" not in d6 else "no")
+emit("compliance: other people's comments still render", "yes" if "an edited thought" in d6 else "no")
 
 with tempfile.TemporaryDirectory() as kd, tempfile.TemporaryDirectory() as rd:
     kp = pathlib.Path(kd)

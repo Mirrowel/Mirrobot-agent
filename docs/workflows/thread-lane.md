@@ -85,6 +85,31 @@ the summary.
 The workspace, `/tmp` and every checkout are rebuilt each turn. Only the keep
 folder survives, and the standing orders say so.
 
+## What a resumed turn shows
+
+The first turn on a thread renders it whole. Every later turn renders only
+what moved since the previous turn's cursor, as one-line bullets:
+
+- Comments, reviews and inline comments: new ones in full (capped), edited
+  ones with their current text, deleted ones by id. Resolved review threads
+  are hidden and never announced; an outdated thread is hidden and its
+  transition is one line. The thread a summon was called in is always shown.
+- Commits between the old and new head, or a rewritten-branch notice. The
+  agent's own commits, labels, merges, closes and other actions are left out:
+  the session already has them.
+- Thread state: title, body, labels (as actor events), milestone, state,
+  draft, base branch (a retarget, manual or automatic), merge state
+  (`CLEAN`, `BEHIND`, `BLOCKED`, `DIRTY`, ...), pinning, and Projects v2
+  membership with its Status field (needs the job token's `projects: read`).
+- Issue hierarchy: the full block on the first turn, added or removed
+  relations after.
+- Discussions: category, the accepted answer, new/edited/deleted comments.
+
+The newest window of each collection is read (the last 100 reviews, the
+newest 300 timeline events); when a thread is longer than that the turn says
+so, and never claims a deletion it could not see. A failed turn archives no
+cursor, so its window replays.
+
 ## Concurrency
 
 Every entry path lands in one group per thread (`thread-pr-25`,

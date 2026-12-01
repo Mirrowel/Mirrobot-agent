@@ -657,7 +657,6 @@ jobs:
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
-          cp .github/scripts/build-delta.sh /tmp/build-delta.sh
           cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/split-diff.sh /tmp/split-diff.sh
@@ -1013,12 +1012,15 @@ jobs:
             --url-file "${OPENSHARE_URL_FILE:-}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$ODIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$ODIR/artifact-names.txt" 2>/dev/null || true)
+          ENVELOPE=$(sed -n 's/^STATE_ENVELOPE=//p' "$ODIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
+          echo "state_envelope=$ENVELOPE" >> "$GITHUB_OUTPUT"
           echo "state_lane=${MIRROBOT_LANE}" >> "$GITHUB_OUTPUT"
           echo "state_thread=${MT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload session archive
+        id: upload
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -1029,7 +1031,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Prune superseded state archives
-        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
+        # Only when THIS run's archive landed with a workflow envelope; a
+        # failed upload must never cost the thread its only copy.
+        if: >-
+          always() && vars.OPENSHARE_PASSIVE != 'false'
+          && steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

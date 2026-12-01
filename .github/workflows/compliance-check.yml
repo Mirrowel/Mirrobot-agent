@@ -87,6 +87,7 @@ jobs:
       statuses: write         # Update commit status checks
       issues: write           # Post issue comments
       actions: write          # Reserve the plugin-SDK cache (restore needs only read)
+      projects: read          # Snapshot Projects v2 membership and status for the delta
 
     env:
       # ─── EDITABLE KNOBS ──────────────────────────────────────────────────
@@ -560,7 +561,7 @@ jobs:
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
           cp .github/scripts/session-state.py /tmp/session-state.py
-          cp .github/scripts/build-delta.sh /tmp/build-delta.sh
+          cp .github/scripts/thread_context.py /tmp/thread_context.py
           cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/fetch-roster.sh /tmp/fetch-roster.sh
@@ -735,6 +736,11 @@ jobs:
             --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" \
             --status-out /tmp/state-status.json --cursor-out /tmp/state-cursor.json 2>&1)
           printf '%s\n' "$mc_out"
+          resumed=false
+          if [ -s "$STATE_OUT" ]; then
+            resumed=true
+          fi
+          echo "resumed=$resumed" >> "$GITHUB_OUTPUT"
           if printf '%s' "$mc_out" | grep -q '^mc: skipped'; then
             CFG="$HOME/.config/opencode/opencode.json"
             if [ -f "$CFG" ] && jq -e '(.plugin // [])[]? | select(startswith("@cortexkit/opencode-magic-context"))' "$CFG" >/dev/null 2>&1; then
@@ -774,17 +780,26 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          PROJECTS_TOKEN: ${{ github.token }}
+          AI_REVIEWERS_JSON: ${{ env.AI_REVIEWERS_JSON }}
           PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+          TRIGGER_COMMENT_ID: ${{ inputs.commentId }}
         run: |
           set -u
-          resumed=false
-          [ -n "${SESSION_ROOT_ID:-}" ] && resumed=true
-          bash /tmp/build-delta.sh --repo "$GITHUB_REPOSITORY" --type pr --number "$PR_NUMBER" \
-            --head "$PR_HEAD_SHA" --cursor /tmp/state-cursor.json \
-            --out /tmp/delta.md --next /tmp/state-cursor-next.json --resumed "$resumed" || true
-          if [ -s /tmp/delta.md ]; then
+          # The same engine the thread lane uses: newest-window fetches, the
+          # agent's own posts left out, review threads and PR state tracked.
+          # The previous report and the trigger comment are already in this
+          # turn's prompt, so they are excluded from the delta.
+          args=(--repo "$GITHUB_REPOSITORY" --type pr --number "$PR_NUMBER" --lane compliance
+                --head "$PR_HEAD_SHA" --out /tmp/delta.md --next /tmp/state-cursor-next.json
+                --status-out /tmp/delta-status.json --no-hierarchy)
+          [ -s /tmp/state-cursor.json ] && args+=(--cursor /tmp/state-cursor.json)
+          [ -n "${TRIGGER_COMMENT_ID:-}" ] && args+=(--exclude-comments "$TRIGGER_COMMENT_ID")
+          python3 /tmp/thread_context.py "${args[@]}" || true
+          if [ -s /tmp/delta.md ] && [ "$(jq -r '.mode // "full"' /tmp/delta-status.json 2>/dev/null || echo full)" = "delta" ]; then
             echo "delta_available=true" >> "$GITHUB_OUTPUT"
           else
+            : > /tmp/delta.md
             echo "delta_available=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -836,7 +851,7 @@ jobs:
           ---
 
           ### ⚖️ Exceptions
-          [AI to complete: for each exception request or maintainer waiver write `**Request:** <quote>` or `**Waiver:** @login <comment/link>`, name the finding ids, then `**Ruling:** **Accepted**` or `**Ruling:** **Denied**` with the reason. Otherwise write "None."]
+          [AI to complete: rule on each exception request or maintainer waiver here, then remove this line]
 
           ---
 
@@ -990,6 +1005,7 @@ jobs:
       # The AI will analyze the PR using multiple turns (5-20+ expected)
       # and post its findings as a comment + status check
       - name: Run Compliance Check with OpenCode
+        id: turn
         if: github.event_name == 'workflow_dispatch'
         env:
           # OpenShare live sharing (plugin staged by bot-setup;
@@ -1066,18 +1082,27 @@ jobs:
         run: |
           set -eu
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          # The cursor is archived only when the turn completed: a failed
+          # turn must replay its window, exactly like the thread lane.
+          state_args=()
+          if [ "${{ steps.turn.outcome }}" = "success" ] && [ -s /tmp/state-cursor-next.json ]; then
+            state_args=(--state-file /tmp/state-cursor-next.json)
+          fi
           python3 /tmp/export-session.py --out-dir "$TMP_DIR" \
             --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --url-file "${OPENSHARE_URL_FILE:-}" \
-            --state-file /tmp/state-cursor-next.json
+            "${state_args[@]}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
+          ENVELOPE=$(sed -n 's/^STATE_ENVELOPE=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           echo "family_artifact=$FAMILY" >> "$GITHUB_OUTPUT"
           echo "snapshot_artifact=$SNAP" >> "$GITHUB_OUTPUT"
+          echo "state_envelope=$ENVELOPE" >> "$GITHUB_OUTPUT"
           echo "state_lane=${MIRROBOT_LANE}" >> "$GITHUB_OUTPUT"
           echo "state_thread=${MIRROBOT_THREAD}" >> "$GITHUB_OUTPUT"
 
       - name: Upload session archive
+        id: upload
         if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -1088,7 +1113,13 @@ jobs:
           if-no-files-found: ignore
 
       - name: Prune superseded state archives
-        if: always() && vars.OPENSHARE_PASSIVE != 'false' && steps.export.outputs.family_artifact != ''
+        # Only when THIS run's archive landed and continues the old session:
+        # a fresh fallback archive is not a superset of the thread, and a
+        # failed upload must never cost the thread its only copy.
+        if: >-
+          always() && vars.OPENSHARE_PASSIVE != 'false'
+          && steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'
+          && steps.state.outputs.resumed == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1241,7 +1272,7 @@ jobs:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
           EXCEPTION_REQUEST: ${{ inputs.request }}
-          TRUSTED_PEOPLE: ${{ env.TRUSTED_PEOPLE }}
+          EXTRA_TRUSTED_USERS: ${{ vars.TRUSTED_AGENT_USERS }}
         run: |
           set -e
 
@@ -1328,29 +1359,24 @@ jobs:
             echo "::error::Compliance report has no Exceptions section (### ⚖️ Exceptions)."
             exit 1
           fi
-          if [ -n "${EXCEPTION_REQUEST:-}" ]; then
-            if ! printf '%s' "$exceptions_section" | grep -qF '**Request:**'; then
-              echo "::error::An exception request was dispatched but the report does not quote it with a **Request:** line."
-              exit 1
-            fi
-            if ! printf '%s' "$exceptions_section" | grep -qF '**Ruling:**'; then
-              echo "::error::An exception request was dispatched but the report has no **Ruling:** line."
-              exit 1
-            fi
+          # Exception provenance: a report may not grant itself an exception.
+          # Every Accepted ruling must cite a waiver comment that the API
+          # confirms was written by an exact roster member and really says
+          # what the report quotes. A dispatched request is an argument to
+          # rule on; accepting it still needs that waiver.
+          if [ -n "${EXCEPTION_REQUEST:-}" ] && ! printf '%s' "$exceptions_section" | grep -qF '**Request:**'; then
+            echo "::error::An exception request was dispatched but the report does not quote it with a **Request:** line."
+            exit 1
           fi
-          if printf '%s' "$exceptions_section" | grep -qiE '\*\*Accepted\*\*|Ruling:[[:space:]]*Accepted'; then
-            if [ -z "${EXCEPTION_REQUEST:-}" ]; then
-              waiver_author=$(printf '%s' "$exceptions_section" | grep -oE '\*\*Waiver:\*\*[[:space:]]*@[A-Za-z0-9-]+' | head -1 | sed 's/.*@//')
-              if [ -z "$waiver_author" ]; then
-                echo "::error::The report accepts an exception with no dispatched request and no **Waiver:** @login line. Provenance missing."
-                exit 1
-              fi
-              if ! printf '%s\n' "${TRUSTED_PEOPLE:-}" | grep -qiw -- "$waiver_author"; then
-                echo "::error::The quoted waiver author @${waiver_author} is not on the trusted roster."
-                exit 1
-              fi
-            fi
+          roster_file=/tmp/exception-roster.txt
+          EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash /tmp/fetch-roster.sh --print \
+            | tr ',;' '\n\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
+          if [ ! -s "$roster_file" ]; then
+            echo "::error::The trusted roster is empty or unreadable; an accepted exception cannot be verified."
+            exit 1
           fi
+          printf '%s\n' "$current_body" > /tmp/compliance-report-body.md
+          bash /tmp/post/verify-exceptions.sh --report /tmp/compliance-report-body.md --roster "$roster_file"
 
           if [ "$needs_fix" = true ]; then
             if [ "$deliberate" = true ]; then

@@ -97,6 +97,7 @@ jobs:
       actions: write
       pull-requests: read
       discussions: read
+      projects: read
     env:
       THREAD_TYPE_INPUT: ${{ inputs.threadType || '' }}
       THREAD_NUMBER_INPUT: ${{ inputs.threadNumber || '' }}
@@ -407,10 +408,9 @@ jobs:
 
       - name: Clear pending bot reviews
         # A pending review left by a crashed run wedges every later review
-        # submission on the PR (422). Review turns clear ours first.
-        if: >-
-          steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
-          && (env.TURN_REASON == 'review' || env.TURN_REASON == 'sync' || env.TURN_REASON == 'review_requested')
+        # submission on the PR (422). Any PR turn may submit a review, so
+        # every PR turn clears ours first (cheap, idempotent).
+        if: steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
         run: |
@@ -651,11 +651,23 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           AI_REVIEWERS_JSON: ${{ env.AI_REVIEWERS_JSON }}
+          # Projects v2 needs projects: read, which only the job token holds.
+          PROJECTS_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           head="${KIT_HEAD:-}"
           if [ -z "$head" ] && [ "$THREAD_TYPE" = "pr" ]; then
             head=$(gh api "/repos/${GITHUB_REPOSITORY}/pulls/${THREAD_NUMBER}" --jq '.head.sha' 2>/dev/null || true)
+          fi
+          # Issues and PRs track their relations (parent, sub-issues,
+          # blocking): the first turn renders the whole block, later turns
+          # only what changed.
+          hier=""
+          if [ "$THREAD_TYPE" = "issue" ]; then
+            hier="$THREAD_NUMBER"
+          elif [ "$THREAD_TYPE" = "pr" ]; then
+            hier=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(",")' 2>/dev/null || true)
+            hier="${THREAD_NUMBER},${hier}"
           fi
           args=(--repo "$GITHUB_REPOSITORY" --type "$THREAD_TYPE" --number "$THREAD_NUMBER"
                 --head "$head" --out /tmp/mirrobot-context/timeline.md
@@ -667,6 +679,7 @@ jobs:
                 --trigger /tmp/mirrobot-context/trigger.json
                 --keep-dir /tmp/mirrobot-keep)
           [ -s /tmp/state-cursor.json ] && args+=(--cursor /tmp/state-cursor.json)
+          if [ -n "$hier" ]; then args+=(--hierarchy-numbers "$hier"); else args+=(--no-hierarchy); fi
           python3 /tmp/thread_context.py "${args[@]}"
           for f in timeline.md requests.md status.json; do
             if [ ! -s "/tmp/mirrobot-context/$f" ]; then
@@ -677,15 +690,17 @@ jobs:
           cat /tmp/mirrobot-context/status.json 2>/dev/null || true
           dup=$(jq -r '.duplicate // false' /tmp/mirrobot-context/status.json 2>/dev/null || echo false)
           echo "duplicate=$dup" >> "$GITHUB_OUTPUT"
+          mode=$(jq -r '.mode // "full"' /tmp/mirrobot-context/status.json 2>/dev/null || echo full)
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
           if [ "$dup" = "true" ]; then
             echo "::notice::This trigger was already answered in a previous turn; the turn is skipped."
             echo "Trigger already handled in an earlier turn; this run made no changes." >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ "$THREAD_TYPE" = "issue" ] || [ "$THREAD_TYPE" = "pr" ]; then
-            refs="$THREAD_NUMBER"
-            if [ "$THREAD_TYPE" = "pr" ]; then
-              refs=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null | tr '\n' ' ' || true)
-            fi
+          # The full hierarchy block belongs to the first turn only; a
+          # resumed turn carries the relation changes in its delta.
+          if [ "$mode" = "full" ] && { [ "$THREAD_TYPE" = "issue" ] || [ "$THREAD_TYPE" = "pr" ]; }; then
+            refs="${hier#*,}"
+            [ "$THREAD_TYPE" = "issue" ] && refs="$THREAD_NUMBER"
             if [ -n "$refs" ]; then
               hblock=$(bash /tmp/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" $refs 2>/dev/null || true)
               if [ -n "$hblock" ]; then
@@ -811,12 +826,13 @@ jobs:
       # agent normally uses post-review.sh, which adds all three; this
       # repairs a hand-rolled review instead of silently leaving a gap.
       - name: Verify review footers
-        # Only review turns submit a review object. A conversation turn that
-        # replies inline still creates an empty review container for the
-        # thread reply; verifying that would repair nothing and fail.
+        # Any PR turn may submit a review object (a mention asking for a
+        # review does). The candidate is the newest bot review of this run
+        # with a non-empty body: an inline thread reply creates an empty
+        # review container that carries nothing to verify.
         if: >-
           always() && steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
-          && (env.TURN_REASON == 'review' || env.TURN_REASON == 'sync' || env.TURN_REASON == 'review_requested')
+          && steps.turn.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           PR_HEAD_SHA: ${{ env.KIT_HEAD }}
@@ -839,18 +855,14 @@ jobs:
               add
               | map(select((.user.login // "" | ascii_downcase) as $u | $bots | index($u)))
               | map(select(.submitted_at != null and .submitted_at > $cutoff))
+              | map(select((.body // "") | gsub("\\s"; "") | length > 0))
               | sort_by(.submitted_at) | last
               | if . == null then null else {id: .id, body: (.body // "")} end')
             [ -n "$latest" ] && [ "$latest" != "null" ] && break
             sleep $RETRY_DELAY
           done
           if [ -z "$latest" ] || [ "$latest" = "null" ]; then
-            case "${TURN_REASON:-}" in
-              review|sync|review_requested)
-                echo "::warning::No review was posted by this run (review-triggered turn)." ;;
-              *)
-                echo "::notice::No review was posted by this run." ;;
-            esac
+            echo "::notice::No review with a body was posted by this run; no review footers to verify."
             exit 0
           fi
           review_id=$(echo "$latest" | jq -r .id)
@@ -954,12 +966,14 @@ jobs:
           if-no-files-found: ignore
 
       - name: Prune superseded state archives
-        # Never prune unless THIS run's archive landed AND it can resume;
-        # deleting the prior state after a failed upload would lose the
-        # thread's only copy.
+        # Never prune unless THIS run's archive landed, can resume, AND
+        # continues the old session: a fresh fallback archive does not
+        # contain the thread's earlier turns, so deleting the old chain
+        # would lose them.
         if: >-
           always() && vars.OPENSHARE_PASSIVE != 'false'
           && steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'
+          && steps.state.outputs.resumed == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

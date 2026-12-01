@@ -316,7 +316,9 @@ def library_write(cfg: dict, payload: dict,
     inner = payload.get("meta") or {}
     sid = str(inner.get("session_id") or payload.get("session_id") or "session")
     run = str(inner.get("run_id") or payload.get("run_id") or "local")
-    entry = lib / f"{run}-{sid[:16].replace('/', '_')}"
+    # Archive-controlled strings become path parts: keep them to a safe shape.
+    safe = lambda v: re.sub(r"[^A-Za-z0-9_.-]", "_", v)[:80] or "x"
+    entry = lib / f"{safe(run)}-{safe(sid)}"
     if entry.exists():
         shutil.rmtree(entry, ignore_errors=True)
     entry.mkdir(parents=True)
@@ -342,7 +344,7 @@ def library_write(cfg: dict, payload: dict,
         edir = entry / "exports"
         edir.mkdir()
         for esid, export in (exports or {}).items():
-            (edir / f"{esid}.json").write_text(
+            (edir / f"{safe(str(esid))}.json").write_text(
                 json.dumps(export, ensure_ascii=False), encoding="utf-8")
         html = snapshot_html if fmt == "mirrobot-archive" else payload.get("snapshot_html")
         if html:

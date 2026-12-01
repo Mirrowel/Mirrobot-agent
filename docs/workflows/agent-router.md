@@ -16,12 +16,11 @@ Parsed by the shared script `.github/scripts/route-comment.sh` (the same script 
 
 | Comment contains (any stem) | Dispatches |
 |---|---|
-| `/stem-review` or `/stem_review` (on a PR) | **PR Review** |
 | `/stem-check` or `/stem_check` (on a PR) | **Compliance Check** |
-| `@stem` (loose match, substrings match too, same as the original guards) | **Bot Reply** |
+| `@stem` (loose match, substrings match too, same as the original guards) | **Thread Turn** |
 | none of these | nothing |
 
-Stock example: stems `mirrobot, mirrobot-agent` → `/mirrobot-review`, `/mirrobot-agent-review`, `/mirrobot-check`, `@mirrobot`, `@mirrobot-agent` all route. A paused part is skipped with a logged notice; compound comments dispatch **all** matches.
+Stock example: stems `mirrobot, mirrobot-agent` → `/mirrobot-check`, `@mirrobot`, `@mirrobot-agent` all route. A review is a request in natural language ("please review this"); the old `/stem-review` command is retired. A paused part is skipped with a logged notice; compound comments dispatch **all** matches.
 
 Guards: comments authored by any `[bot]` identity never start the job (platform-level `if`); comments authored by the agent's own *resolved identity* (membership check in the routing step, no hardcoded login enumeration, renames need no edit) exit quietly with a notice. The pause switch (`AGENT_PAUSED=true`) gates the whole job; `AGENT_PAUSED_PARTS_JSON` gates individual targets pre-dispatch.
 
@@ -33,4 +32,4 @@ Dispatch failures after retries (target workflow renamed/disabled, the matrix ab
 
 ## Testing it
 
-Comment `@mirrobot hi` and `/mirrobot-review` in one comment on a PR and watch two dispatches fire; comment on an issue and watch only reply fire; check the run-name of each dispatched target, it names the comment that caused it.
+Comment `@mirrobot hi` and `/mirrobot-check` in one comment on a PR and watch two dispatches fire; comment on an issue and watch only the thread turn fire; check the run-name of each dispatched target, it names the comment that caused it.

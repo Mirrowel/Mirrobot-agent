@@ -71,11 +71,10 @@ Resolution at runtime: this variable (comma-separated; logins cannot contain com
 
 **What summons the agent.** Raw names, no `@` or `/` prefixes; the prefixes are the derivation. Every stem yields:
 
-- `@<stem>`, mention routing
-- `/<stem>-review` and `/<stem>_review`, review command
+- `@<stem>`, mention routing (a review is asked for in natural language)
 - `/<stem>-check` and `/<stem>_check`, compliance command
 
-So the default value gives you `@mirrobot`, `@mirrobot-agent`, `/mirrobot-review`, `/mirrobot-agent-review`, `/mirrobot-check`, `/mirrobot-agent-check`, all working. Setting the variable **replaces** the set: rename your bot by setting `BOT_TRIGGERS="mybot"` and the mirrobot words stop routing. When unset, stems derive from the resolved identity (account mode answers to its account name); when nothing is set anywhere, the mirrobot words apply.
+So the default value gives you `@mirrobot`, `@mirrobot-agent`, `/mirrobot-check`, `/mirrobot-agent-check`, all working. Setting the variable **replaces** the set: rename your bot by setting `BOT_TRIGGERS="mybot"` and the mirrobot words stop routing. When unset, stems derive from the resolved identity (account mode answers to its account name); when nothing is set anywhere, the mirrobot words apply.
 
 ### `CONTEXT_LIMITS_JSON`
 **Default:** *(full budget template, seeded)*. **Type:** context budget.
@@ -339,7 +338,7 @@ openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
 Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (30 days), then replacing it.
 
 ### `SESSION_STATE_KEEP_HISTORY` (optional)
-Unset means the newest archive replaces the previous one for the same lane and thread: after each upload the superseded archives are deleted, because the newest archive already contains every earlier turn of that session. Set to `true` to keep them until their 30-day retention expires. Superseded snapshots for the thread are pruned the same way.
+Unset means the newest archive replaces the previous one for the same lane and thread: after each successful upload the superseded archives are deleted, because the newest archive already contains every earlier turn of that session. A stateful lane deletes only when its run actually resumed the previous session (a fresh fallback archive is not a superset), and no lane deletes after a failed upload. Set to `true` to keep them until their 30-day retention expires. Superseded snapshots for the thread are pruned the same way.
 
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
 Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.
