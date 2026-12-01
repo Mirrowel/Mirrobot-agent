@@ -695,6 +695,31 @@ def request_entry(line: str, cid: str, stamp: str) -> dict:
     return {"line": line, "id": str(cid or ""), "u": str(stamp or "")}
 
 
+def cap_requests(trigger_entry: dict | None, extras: list[dict],
+                 limit: int) -> tuple[list[dict], int]:
+    """Keep the trigger pinned and the newest extras; report omissions."""
+    limit = max(1, limit)
+    if trigger_entry:
+        chosen = ([trigger_entry] + extras[-(limit - 1):]) if limit > 1 else [trigger_entry]
+        omitted = max(0, 1 + len(extras) - len(chosen))
+    else:
+        chosen = extras[-limit:]
+        omitted = max(0, len(extras) - len(chosen))
+    return chosen, omitted
+
+
+def merge_shown(previous: object, current: dict, cap: int = 200) -> dict:
+    """Carry the shown-request map across turns without unbounded growth."""
+    merged: dict = {}
+    for source in (previous, current):
+        if isinstance(source, dict):
+            for key, value in source.items():
+                merged[str(key)] = str(value)
+    if len(merged) > cap:
+        merged = dict(list(merged.items())[-cap:])
+    return merged
+
+
 def collect_requests(kind: str, data: dict, cursor: dict | None,
                      ident: Identities) -> list[dict]:
     """Every summon that this turn should answer, newest last."""
@@ -721,7 +746,7 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
                 f"{item.get('createdAt') or ''}: "
                 f"\"{request_text(item.get('body'), cfg['body'])}\"",
                 key, item.get("updatedAt") or item.get("createdAt") or ""))
-        return requests[-cfg["requests"]:]
+        return requests
 
     known_comments = cursor.get("comments") or {}
     known_inline = cursor.get("review_comments") or {}
@@ -765,7 +790,7 @@ def collect_requests(kind: str, data: dict, cursor: dict | None,
         requests.append(request_entry(
             f"- @{actor} requested a review from you at {event.get('created_at') or ''}",
             "", ""))
-    return requests[-cfg["requests"]:]
+    return requests
 
 
 def bounded(lines: list[str], limit: int, label: str) -> list[str]:
@@ -1289,24 +1314,25 @@ def main(argv: list[str]) -> int:
     # the timeline below (a pointer stays in place for chronology), so no
     # request is ever shown twice in one turn. Only ids taken from structured
     # data become skip ids; text inside a request body never does.
-    requests: list[dict] = []
+    trigger_entry = None
     if trigger_line:
         trigger_item = find_comment(args.type, data, trigger_comment)
-        requests.append(request_entry(
+        trigger_entry = request_entry(
             f"- {trigger_line}", trigger_comment,
-            (trigger_item or {}).get("_stamp") or ""))
+            (trigger_item or {}).get("_stamp") or "")
     extras = collect_requests(args.type, data, cursor if usable else None, ident)
+    filtered: list[dict] = []
     for entry in extras:
         if trigger_comment and entry["id"] == trigger_comment:
             continue
         # The trigger line already reports a review request; the timeline
         # event would repeat it.
-        if "requested a review" in entry["line"] and any(
-                "requested a review" in r["line"] for r in requests):
+        if "requested a review" in entry["line"] and (
+                (trigger_entry and "requested a review" in trigger_entry["line"])
+                or any("requested a review" in r["line"] for r in filtered)):
             continue
-        requests.append(entry)
-    omitted = max(0, len(requests) - limits["requests"])
-    requests = requests[-limits["requests"]:]
+        filtered.append(entry)
+    requests, omitted = cap_requests(trigger_entry, filtered, limits["requests"])
     if args.requests:
         body = "# REQUESTS THAT TRIGGERED THIS TURN\n\n"
         if requests:
@@ -1369,7 +1395,8 @@ def main(argv: list[str]) -> int:
             fh.write("# KEEP FOLDER (survives between turns)\n\n" + "\n".join(keep) + "\n")
 
     next_cursor = build_cursor(args.type, data, args.head, now)
-    next_cursor["requests"] = shown_requests
+    previous_shown = cursor.get("requests") if isinstance(cursor, dict) else None
+    next_cursor["requests"] = merge_shown(previous_shown, shown_requests)
     if args.next:
         Path(args.next).write_text(json.dumps(next_cursor) + "\n", encoding="utf-8")
 

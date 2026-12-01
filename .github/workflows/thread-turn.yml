@@ -258,7 +258,12 @@ jobs:
             if [ -n "${COMMENT_NODE_INPUT:-}" ]; then
               # The node id comes from the webhook payload: an old reply
               # outside the newest-100 window can still be validated.
-              direct=$(gh api graphql -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { id databaseId body createdAt author{login} authorAssociation discussion{ id title } replyTo{ id } } } }' -f id="$COMMENT_NODE_INPUT" --jq '.data.node' 2>/dev/null) || direct=''
+              direct=$(gh api graphql -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { id databaseId body createdAt author{login} authorAssociation discussion{ id title number } replyTo{ id } } } }' -f id="$COMMENT_NODE_INPUT" --jq '.data.node' 2>/dev/null) || direct=''
+            fi
+            direct_num=$(printf '%s' "${direct:-null}" | jq -r '.discussion.number // empty')
+            if [ -n "$direct_num" ] && [ "$direct_num" != "$THREAD_NUMBER" ]; then
+              echo "::notice::Discussion comment node belongs to #${direct_num}, not #${THREAD_NUMBER}."
+              direct=''
             fi
             if [ -n "$direct" ] && [ "$(printf '%s' "$direct" | jq -r '.id // empty')" != "" ]; then
               author=$(printf '%s' "$direct" | jq -r '.author.login // empty')
@@ -755,6 +760,7 @@ jobs:
         # Eyes on the summon, transitioned by the terminal steps. Placed
         # after the duplicate check so a skipped duplicate never leaves a
         # permanent "in progress" reaction.
+        id: react_start
         if: steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
         continue-on-error: true
         env:
@@ -1017,7 +1023,9 @@ jobs:
           fi
 
       - name: Lifecycle reaction (failure)
-        if: failure() && steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true'
+        # Only swap an eyes reaction that actually landed; a failure before
+        # the start step must not post a terminal "confused" reaction.
+        if: failure() && steps.validate.outputs.should_proceed == 'true' && steps.context.outputs.duplicate != 'true' && steps.react_start.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}

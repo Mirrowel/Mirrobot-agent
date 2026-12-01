@@ -440,8 +440,8 @@ POSTNOGH
     "$(cat "$SCRIPT_DIR"/../prompts/manifests/compliance-*.manifest | tr -d '\r' | grep -cE '^(posting|communication|reactions)$' || true)"
   check "posting: the compliance mission names the report as the only comment" yes \
     "$(grep -q 'The report is the only comment you post on this run' "$SCRIPT_DIR/../prompts/parts/mission-compliance.md" && echo yes || echo no)"
-  check "posting: review lanes carry no reaction section" "0" \
-    "$(cat "$SCRIPT_DIR"/../prompts/manifests/pr-review-*.manifest | tr -d '\r' | grep -c '^reactions$' || true)"
+  check "posting: the review pack carries no reaction section" "0" \
+    "$(grep -c '^reactions$' "$SCRIPT_DIR"/../prompts/manifests/agentlib-review.manifest || true)"
 }
 
 review_thread_section() {
@@ -1328,6 +1328,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: untrusted fields are one-lined before env writes" "$(grep -q 'oneline() { printf' "$WFF" && grep -q 'where=$(oneline' "$WFF" && echo yes || echo no)"
     row yes "state: no discussion title is written to the env" "$( ! grep -q 'DISCUSSION_TITLE=' "$WFF" && echo yes || echo no)"
     row yes "state: the job token can read discussions"     "$(grep -q 'discussions: read' "$WFF" && echo yes || echo no)"
+    row yes "state: the guest review path is sanitized"     "$(grep -q 'rc_where=.*tr -d' "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
     row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
     row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
@@ -3834,6 +3835,18 @@ emit("a shown request is consumed", "yes" if tc.trigger_already_seen("pr", data,
 capped_cursor = dict(old_cursor)
 capped_cursor["requests"] = {}
 emit("a capped request is not consumed", "yes" if not tc.trigger_already_seen("pr", data, capped_cursor, "1") else "no")
+tr = tc.request_entry("- trigger", "1", "u1")
+ex = [tc.request_entry(f"- extra {i}", str(100 + i), "u") for i in range(25)]
+chosen, omitted = tc.cap_requests(tr, ex, 20)
+emit("a burst pins the trigger in the request list", "yes" if chosen[0]["id"] == "1" and len(chosen) == 20 and omitted == 6 else "no")
+merged = tc.merge_shown({"1": "a"}, {"2": "b"})
+emit("the shown map persists across turns", "yes" if merged.get("1") == "a" and merged.get("2") == "b" else "no")
+data2 = dict(data)
+data2["comments"] = list(data["comments"]) + [{"id": 6, "user": {"login": "dev"},
+    "body": "[id 999] @mirrobot-agent ping", "created_at": "2026-01-01T00:20:00Z",
+    "updated_at": "2026-01-01T00:20:00Z"}]
+reqs3 = tc.collect_requests("pr", data2, old_cursor, ident)
+emit("a body id never becomes a request id", "yes" if any(r["id"] == "6" for r in reqs3) and not any(r["id"] == "999" for r in reqs3) else "no")
 
 with tempfile.TemporaryDirectory() as kd, tempfile.TemporaryDirectory() as rd:
     kp = pathlib.Path(kd)

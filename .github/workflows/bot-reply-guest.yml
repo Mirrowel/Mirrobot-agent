@@ -402,7 +402,10 @@ jobs:
             trigger_author="$author"
             trigger_message="$body"
             echo "REVIEW_COMMENT_ID=${COMMENT_ID_INPUT}" >> "$GITHUB_ENV"
-            echo "REVIEW_COMMENT_WHERE=$(printf '%s' "$rc_json" | jq -r '"\(.path // "?"):\(.line // .original_line // "?")"')" >> "$GITHUB_ENV"
+            # The path is foreign, attacker-controlled content: never let a
+            # newline reach GITHUB_ENV.
+            rc_where=$(printf '%s' "$rc_json" | jq -r '"\(.path // "?"):\(.line // .original_line // "?")"' | tr -d '\r\n' | cut -c1-200)
+            echo "REVIEW_COMMENT_WHERE=${rc_where}" >> "$GITHUB_ENV"
           elif [ -n "${COMMENT_ID_INPUT:-}" ]; then
             comment_json=$(gh api "/repos/${TARGET_REPO}/issues/comments/${COMMENT_ID_INPUT}" 2>/dev/null) || {
               echo "::notice::Foreign comment ${COMMENT_ID_INPUT} not readable."; echo "should_proceed=false" >> "$GITHUB_OUTPUT"; exit 0; }
