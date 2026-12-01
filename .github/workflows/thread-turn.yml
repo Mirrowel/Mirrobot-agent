@@ -714,7 +714,12 @@ jobs:
       # agent normally uses post-review.sh, which adds all three; this
       # repairs a hand-rolled review instead of silently leaving a gap.
       - name: Verify review footers
-        if: always() && steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
+        # Only review turns submit a review object. A conversation turn that
+        # replies inline still creates an empty review container for the
+        # thread reply; verifying that would repair nothing and fail.
+        if: >-
+          always() && steps.validate.outputs.should_proceed == 'true' && env.THREAD_TYPE == 'pr'
+          && (env.TURN_REASON == 'review' || env.TURN_REASON == 'sync' || env.TURN_REASON == 'review_requested')
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           PR_HEAD_SHA: ${{ env.KIT_HEAD }}
