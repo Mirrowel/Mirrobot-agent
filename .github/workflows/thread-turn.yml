@@ -184,10 +184,10 @@ jobs:
             review|sync|review_requested) part=pr-review ;;
           esac
           if [ -n "${AGENT_PAUSED_PARTS_JSON:-}" ]; then
-            printf '%s' "$AGENT_PAUSED_PARTS_JSON" | jq -e --arg k "$part" '.[$k] == true' >/dev/null 2>&1 && {
+            if printf '%s' "$AGENT_PAUSED_PARTS_JSON" | jq -e --arg k "$part" '.[$k] == true' >/dev/null 2>&1; then
               echo "::notice::$part is paused (AGENT_PAUSED_PARTS_JSON) - this turn is skipped."
               echo "paused=true" >> "$GITHUB_OUTPUT"
-            }
+            fi
           fi
 
       - name: Normalize identity list
