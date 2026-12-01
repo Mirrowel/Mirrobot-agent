@@ -1315,6 +1315,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf carries the keep folder"          "$(grep -q -- '--keep-dir /tmp/mirrobot-keep' "$WFF" && echo yes || echo no)"
     row yes "state: $wf serializes per thread without cancelling" "$(grep -q 'cancel-in-progress: false' "$WFF" && grep -q 'thread-' "$WFF" && echo yes || echo no)"
     row yes "state: $wf verifies review footers"          "$(grep -q 'Verify review footers' "$WFF" && grep -q 'EXPECTED_TAG=.<!-- mirrobot:review -->' "$WFF" && echo yes || echo no)"
+    row yes "state: the footer verifier is review-turn only" "$(grep -q "TURN_REASON == 'review' || env.TURN_REASON == 'sync'" "$WFF" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
     row yes "state: $wf copies the state tool"          "$(grep -q 'cp .github/scripts/session-state.py /tmp/session-state.py' "$WFF" && echo yes || echo no)"
     row yes "state: $wf restores the previous session"  "$(grep -q 'Restore compliance session state' "$WFF" && grep -q 'session-state.py fetch' "$WFF" && echo yes || echo no)"
