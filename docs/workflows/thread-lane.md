@@ -100,3 +100,5 @@ summons, `compliance-check` covers the auditor.
 - [../../ARCHITECTURE.md](../../ARCHITECTURE.md) for the prompts, posting
   toolkit and artifact contracts.
 - [compliance-check.md](compliance-check.md) for the separate auditor.
+
+The caps are checked before encoding, so the numbers above are the file sizes.
