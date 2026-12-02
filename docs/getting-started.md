@@ -115,6 +115,22 @@ Within about a minute you should see a 👀 reaction, then a reply. On a PR, the
 
 If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or **PR Review Trigger** ran (PR events) → it dispatched **Thread Turn** (or **Compliance Check**) → that workflow ran. Also confirm the Actions event policy from Step 3 allows `pull_request_target`. The workflow pages explain what a failed run means.
 
+## Optional: the setup control center
+
+The repository ships a local TUI that does the setup work for you: it resolves the file-backed secrets, writes the Actions secrets and variables, seeds the labels, applies the Actions event policy and the branch ruleset, runs the doctor and can trigger Agent Bootstrap. It works from whatever Mirrobot clone you launch it in.
+
+```bash
+uv run --project tools/control-center mirrobot-control-center
+```
+
+It starts in dry-run mode: it shows every planned write and touches nothing. The repository root gains a gitignored `control-center.toml` with the file paths and public values (create it with `--init-config`). The tool docs, the screen guide and the source table are in [tools/control-center/README.md](../tools/control-center/README.md).
+
+The doctor is also available without the TUI:
+
+```bash
+uv run --project tools/control-center mirrobot-control-center --doctor
+```
+
 ## What's yours vs. what's machinery
 
 | Yours to edit | Where | Notes |

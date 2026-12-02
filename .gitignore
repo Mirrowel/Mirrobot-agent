@@ -16,6 +16,11 @@ tools/mention-worker/.wrangler/
 # Local operator token (never commit)
 token.txt
 
+# Local control-center configuration (paths and public values only)
+control-center.toml
+tools/control-center/.venv/
+tools/control-center/*.egg-info/
+
 # wrangler local deploy cache
 tools/share-worker/.wrangler/
 

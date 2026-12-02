@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mirrobot-control-center"
+version = "0.1.0"
+description = "Repository setup control center for a Mirrobot deployment"
+requires-python = ">=3.11"
+dependencies = [
+  "textual>=0.80",
+  "rich>=13.0",
+]
+
+[project.scripts]
+mirrobot-control-center = "control_center.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["control_center"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
