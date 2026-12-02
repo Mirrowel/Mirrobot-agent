@@ -1331,8 +1331,9 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: the guest review path is sanitized"     "$(grep -q 'rc_where=.*tr -d' "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
     row yes "state: the thread lane prunes only a resumed session's archive" "$(grep -q "steps.state.outputs.resumed == 'true'" "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
     row yes "state: the guest lane prunes only after a successful enveloped upload" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
-    row yes "state: the roster match is exact in the router and both stubs" "$(grep -c 'grep -qx "\$author_lc"' "$SCRIPT_DIR"/../workflows/agent-router.yml "$SCRIPT_DIR"/../workflows/review-comment-trigger.yml "$SCRIPT_DIR"/../workflows/review-comment-bridge.yml | awk -F: '{s+=$2} END {print (s==6)?"yes":"no"}')"
+    row yes "state: the roster match is exact and literal in the router and both stubs" "$(grep -c 'grep -qxF "\$author_lc"' "$SCRIPT_DIR"/../workflows/agent-router.yml "$SCRIPT_DIR"/../workflows/review-comment-trigger.yml "$SCRIPT_DIR"/../workflows/review-comment-bridge.yml | awk -F: '{s+=$2} END {print (s==6)?"yes":"no"}')"
     row yes "state: the hierarchy block renders on the first turn only" "$(grep -q '"$mode" = "full"' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q -- '--hierarchy-numbers' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
+    row yes "state: linked issue numbers reach the hierarchy helper space-separated" "$(grep -q 'closing=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q 'case "$hier" in \*" "\*)' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
     row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
     row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
@@ -1350,6 +1351,8 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf prunes only a resumed, uploaded, enveloped archive" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$WFF" && grep -q "steps.state.outputs.resumed == 'true'" "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the cursor only after a successful turn" "$(grep -q "steps.turn.outcome.*success.*state-cursor-next.json" "$WFF" && echo yes || echo no)"
     row yes "state: $wf verifies exception provenance against the API" "$(grep -q 'verify-exceptions.sh' "$WFF" && ! grep -q 'grep -qiw' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf refuses more than one Exceptions section" "$(grep -q 'exc_headings' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf removes the agent identity from the verifier roster" "$(grep -q 'exception-bots.txt' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
@@ -3504,6 +3507,7 @@ sec_48_compliance_rules() {
 case "$*" in
   *"issues/comments/55"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR."}' ;;
   *"issues/comments/66"*) printf '%s\n' '{"a":"stranger","b":"I waive everything."}' ;;
+  *"issues/comments/88"*) printf '%s\n' '{"a":"mirrobot-agent","b":"I waive C-1."}' ;;
   *) exit 1 ;;
 esac
 EXCGH
@@ -3511,6 +3515,11 @@ EXCGH
   printf 'octocat\n' > "$T/roster.txt"
   run_exc() { printf '%s\n' "$1" > "$T/body.md"
     PATH="$T/excbin:$PATH" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" >/dev/null 2>&1
+    echo $?
+  }
+  run_exc_roster() { # body, roster file, BOT_NAMES_JSON
+    printf '%s\n' "$1" > "$T/body.md"
+    PATH="$T/excbin:$PATH" BOT_NAMES_JSON="${3:-}" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$2" >/dev/null 2>&1
     echo $?
   }
   none='### ⚖️ Exceptions
@@ -3554,6 +3563,52 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
     "$(printf 'mirrobot-agent, mirrowel\n' | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u | wc -l | tr -d ' ')"
   check "rules: the lane builds the roster one login per line" yes \
     "$(grep -qF "tr ',;' '\n\n' | tr -d ' \t\r'" "$W" && echo yes || echo no)"
+  # A three-login roster would fuse at the middle login under a two-character
+  # paste delimiter; the waiver must still verify.
+  printf 'aaa\noctocat\nzzz\n' > "$T/roster3.txt"
+  check "rules: a three-login roster verifies the middle login" "0" "$(run_exc_roster "$waived" "$T/roster3.txt")"
+  # The agent is a collaborator, so the roster contains it; it is not a waiver.
+  printf 'mirrobot-agent\noctocat\n' > "$T/roster-bot.txt"
+  check "rules: the agent's own comment is never a waiver" "1" "$(run_exc_roster '### ⚖️ Exceptions
+**Waiver:** @mirrobot-agent https://github.com/o/r/issues/comments/88 "I waive C-1." (C-1).
+**Ruling:** **Accepted**. ' "$T/roster-bot.txt" '["mirrobot-agent"]')"
+  # Markup and case must not choose the verdict.
+  check "rules: an unbolded Ruling still requires a waiver" "1" "$(run_exc '### ⚖️ Exceptions
+Ruling: **Accepted** - no waiver.')"
+  check "rules: an unbolded accepted with a real waiver passes" "0" "$(run_exc_roster '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+Ruling: **Accepted**.' "$T/roster.txt")"
+  check "rules: upper-case ACCEPTED is classified" "0" "$(run_exc_roster '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **ACCEPTED** - maintainer.' "$T/roster.txt")"
+  check "rules: a ruling that is neither Accepted nor Denied fails closed" "1" "$(run_exc '### ⚖️ Exceptions
+Ruling: maybe.')"
+  check "rules: a second Exceptions heading is refused" "1" "$(run_exc '### ⚖️ Exceptions
+None.
+
+### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted**.')"
+
+  # Post helpers: a PR number must resolve for Projects v2, and review
+  # threads must follow the cursor past the first 100.
+  mkdir -p "$T/pbin"
+  cat > "$T/pbin/gh" <<'PHELPER'
+#!/usr/bin/env bash
+case "$*" in
+  *issueOrPullRequest*) printf '%s\n' '{"data":{"repository":{"issueOrPullRequest":{"projectItems":{"nodes":[{"project":{"title":"Roadmap"},"fieldValueByName":{"name":"In progress"}}]}}}}}' ;;
+  *reviewThreads*"cursor=c1"*) printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"c2"},"nodes":[{"isResolved":true,"isOutdated":true,"resolvedBy":null,"comments":{"nodes":[{"databaseId":12}]}}]}}}}}' ;;
+  *reviewThreads*) printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"isResolved":false,"isOutdated":false,"resolvedBy":null,"comments":{"nodes":[{"databaseId":11}]}}]}}}}}' ;;
+  *) echo "stub miss: $*" >&2; exit 1 ;;
+esac
+PHELPER
+  chmod +x "$T/pbin/gh"
+  prj=$(PATH="$T/pbin:$PATH" bash "$SCRIPT_DIR/post/project-items.sh" o/r 32 2>&1)
+  check "post: Projects v2 resolves a PR number" yes "$(printf '%s' "$prj" | grep -q 'Roadmap.*In progress' && echo yes || echo no)"
+  check "post: the project query uses issueOrPullRequest" yes "$(grep -q 'issueOrPullRequest' "$SCRIPT_DIR/post/project-items.sh" && ! grep -q 'issue(number:' "$SCRIPT_DIR/post/project-items.sh" && echo yes || echo no)"
+  thr=$(PATH="$T/pbin:$PATH" bash "$SCRIPT_DIR/post/review-threads.sh" o/r 28 2>&1)
+  check "post: review threads follow the cursor past the first page" "2" "$(printf '%s\n' "$thr" | grep -c . | tr -d ' ')"
+  check "post: a resolved thread on the second page is returned" yes "$(printf '%s' "$thr" | grep -q '^12' && echo yes || echo no)"
 
   # Client: the request file travels to the dispatch, bounded.
   req_file="$T/req.md"; printf 'Please accept C-1.\n' > "$req_file"
@@ -3844,12 +3899,14 @@ data3 = {"pr": pr2, "comments": comments, "reviews": [], "inline": inline, "time
          "truncated": {}}
 orig_cmp = tc.gh_json
 tc.gh_json = lambda *a, **k: {"status": "ahead", "commits": [
-    {"sha": "a" * 40, "author": {"login": "dev"}, "commit": {"message": "fix: parser"}},
-    {"sha": "b" * 40, "author": {"login": "mirrobot-agent"}, "commit": {"message": "chore: own push"}},
+    {"sha": "a" * 40, "author": {"login": "dev"}, "committer": {"login": "dev"}, "commit": {"message": "fix: parser"}},
+    {"sha": "b" * 40, "author": {"login": "mirrobot-agent"}, "committer": {"login": "mirrobot-agent"}, "commit": {"message": "chore: own push"}},
+    {"sha": "c" * 40, "author": {"login": "mirrobot-agent"}, "committer": {"login": "dev"}, "commit": {"message": "spoofed author, external push"}},
 ]}
 d3, _ = tc.render_delta("pr", "o/r", data3, v2, "new", ident)
 tc.gh_json = orig_cmp
 emit("the agent's own commit is left out of the branch movement", "yes" if "fix: parser" in d3 and "own push" not in d3 else "no")
+emit("a bot-authored commit pushed by a human is shown", "yes" if "spoofed author, external push" in d3 else "no")
 emit("labels render as actor events, own label edits are dropped", "yes" if "@maint added the label `severity: minor`" in d3 and "todo" not in d3 else "no")
 emit("the base retarget is reported", "yes" if "base branch changed from main to dev" in d3 else "no")
 emit("the merge state transition is one line", "yes" if "merge state CLEAN -> BEHIND" in d3 else "no")
@@ -3903,6 +3960,30 @@ emit("discussion category and answer changes render", "yes" if "category changed
 # a v1 cursor is still usable and reports no false state change for the fields it lacks
 d5, _ = tc.render_delta("pr", "o/r", data3, old_cursor, "new", ident)
 emit("a v1 cursor reads cleanly with no invented merge line", "yes" if "merge state" not in d5 else "no")
+emit("a v1 cursor invents no milestone line", "yes" if "milestone changed" not in d5 else "no")
+emit("the Link last-page parser reads a rel=last header", "yes" if tc.parse_last_page('Link: <https://api.github.com/x?per_page=100&page=39>; rel="last"') == 39 else "no")
+emit("the Link parser returns None without rel=last", "yes" if tc.parse_last_page('Link: <https://api.github.com/x?per_page=100&page=2>; rel="next"') is None else "no")
+# hierarchy: a new link, a lost link, and a full summary when the cursor lacks it
+h_new = tc.hierarchy_delta(
+    [{"number": 12, "parent": None, "subs": [], "blocked_by": [], "blocking": []}],
+    [{"number": 12, "parent": None, "subs": [], "blocked_by": [], "blocking": []},
+     {"number": 40, "parent": 12, "subs": [], "blocked_by": [], "blocking": []}])
+emit("a newly linked issue is reported with its relations", "yes" if any("newly linked" in l and "#40" in l for l in h_new) and any("parent -> #12" in l for l in h_new) else "no")
+h_lost = tc.hierarchy_delta([{"number": 40, "parent": None, "subs": [], "blocked_by": [], "blocking": []}], [])
+emit("an unlinked issue is reported", "yes" if any("no longer linked" in l for l in h_lost) else "no")
+h_data = dict(data3); h_data["hierarchy"] = [{"number": 12, "parent": None, "subs": [7], "blocked_by": [], "blocking": []}]
+v2_no_h = dict(v2); v2_no_h.pop("hierarchy", None)
+d7, _ = tc.render_delta("pr", "o/r", h_data, v2_no_h, "new", ident)
+emit("a cursor without hierarchy gets the relation summary", "yes" if "## Hierarchy" in d7 and "sub-issues #7" in d7 else "no")
+# truncated-timeline label fallback is flattened like every other field
+trunc2 = dict(data3); trunc2["truncated"] = {"timeline": True}
+trunc2["pr"] = dict(pr2, labels=[{"name": "bug"}, {"name": "evil\n- injected"}])
+v2b = dict(v2); v2b["labels"] = ["bug"]
+d8, _ = tc.render_delta("pr", "o/r", trunc2, v2b, "new", ident)
+emit("the truncated label fallback cannot inject a line", "yes" if "injected" in d8 and "\n- injected" not in d8 else "no")
+# zip entry guard: backslash traversal is refused, a normal nested entry passes
+emit("the zip guard rejects backslash traversal", "yes" if es.unsafe_zip_name("..\\x") and es.unsafe_zip_name("wrap\\ok.txt") else "no")
+emit("the zip guard accepts a normal nested entry", "yes" if not es.unsafe_zip_name("wrap/ok.txt", 1) else "no")
 # compliance lane flags: the previous report and the trigger comment are carried elsewhere
 d6, _ = tc.render_delta("pr", "o/r", data, old_cursor, "new", ident,
                         options={"drop_compliance": True, "exclude_comments": {"5"}})

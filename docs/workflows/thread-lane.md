@@ -74,12 +74,14 @@ review type, the head, last reviewed SHA, and the diff paths).
 ## State and the keep folder
 
 One archive per thread: `state-thread-<pr-N|issue-N|disc-N>-...enc`, MRB3
-sealed for the operator and the workflow, kept 30 days, superseded archives
-pruned after each successful upload (`SESSION_STATE_KEEP_HISTORY=true` opts
-out). The archive carries: the family session export, the Magic Context store
-when the plugin is loaded, the delta cursor, and `/tmp/mirrobot-keep/` (small
-files only, capped, no credentials). The next turn restores all three; a
-missing, expired or unusable archive runs a full-context turn and says so in
+sealed for the operator and the workflow, kept 30 days. An upload that
+continues the same session prunes the thread's superseded archives
+(`SESSION_STATE_KEEP_HISTORY=true` opts out); a failed upload or a fresh
+fallback prunes nothing. The archive carries: the family session export, the
+Magic Context store when the plugin is loaded, the delta cursor, and
+`/tmp/mirrobot-keep/` (small files only, capped, no credentials). The next
+turn restores all three; a missing, expired or unusable archive runs a
+full-context turn and says so in
 the summary.
 
 The workspace, `/tmp` and every checkout are rebuilt each turn. Only the keep

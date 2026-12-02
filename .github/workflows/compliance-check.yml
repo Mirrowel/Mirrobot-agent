@@ -1353,6 +1353,11 @@ jobs:
           # A dispatched request must be quoted and ruled on; an accepted
           # waiver must name a roster member. A casual comment is not a waiver.
           exceptions_section=$(printf '%s' "$current_body" | awk '/^### .*Exceptions/{f=1;next} f&&/^### /{f=0} f')
+          exc_headings=$(printf '%s' "$current_body" | grep -cE '^### .*Exceptions' || true)
+          if [ "$exc_headings" -ne 1 ]; then
+            echo "::error::The report must contain exactly one Exceptions section (found ${exc_headings:-0}); a decoy section is not allowed."
+            exit 1
+          fi
           if [ -z "$exceptions_section" ]; then
             echo "::error::Compliance report has no Exceptions section (### ⚖️ Exceptions)."
             exit 1
@@ -1369,6 +1374,16 @@ jobs:
           roster_file=/tmp/exception-roster.txt
           EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash /tmp/fetch-roster.sh --print \
             | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
+          # The agent is a direct collaborator, so the roster contains it.
+          # It is never a waiver source; remove it from the verifier's list.
+          if [ -n "${BOT_NAMES_JSON:-}" ]; then
+            printf '%s' "$BOT_NAMES_JSON" | jq -r '.[]?' 2>/dev/null \
+              | tr 'A-Z' 'a-z' | sort -u > /tmp/exception-bots.txt || true
+            if [ -s /tmp/exception-bots.txt ]; then
+              grep -vxF -f /tmp/exception-bots.txt "$roster_file" > "$roster_file.filtered" || true
+              mv "$roster_file.filtered" "$roster_file"
+            fi
+          fi
           if [ ! -s "$roster_file" ]; then
             echo "::error::The trusted roster is empty or unreadable; an accepted exception cannot be verified."
             exit 1

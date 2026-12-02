@@ -230,6 +230,14 @@ def resolve_dist_zip_url(ref: str) -> str | None:
     return None
 
 
+def unsafe_zip_name(name: str, strip: int = 0) -> bool:
+    """True for a zip entry that could escape the extraction directory."""
+    if name.startswith(("/", "\\")) or "\\" in name:
+        return True
+    parts = name.split("/")[strip:]
+    return any(p in ("..", "") or ":" in p or p.startswith("/") for p in parts)
+
+
 def fetch_dist(ref: str, workdir: Path) -> Path | None:
     url = resolve_dist_zip_url(ref)
     if not url:
@@ -251,12 +259,11 @@ def fetch_dist(ref: str, workdir: Path) -> Path | None:
             for n in names:
                 if n.endswith("/"):
                     continue
+                if unsafe_zip_name(n, strip):
+                    raise RuntimeError(f"dist zip has an unsafe entry: {n[:80]}")
                 parts = n.split("/")[strip:]
                 if not parts:
                     continue
-                if any(p in ("..", "") or ":" in p or p.startswith("/") for p in parts) \
-                        or n.startswith("/"):
-                    raise RuntimeError(f"dist zip has an unsafe entry: {n[:80]}")
                 dest = dist.joinpath(*parts)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(z.read(n))

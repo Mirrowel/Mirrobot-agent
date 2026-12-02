@@ -247,11 +247,15 @@ class Identities:
         return bool(login) and login.lower() in self.names
 
     def is_own_commit(self, commit: dict) -> bool:
-        """A commit the agent pushed: author or committer login is ours."""
-        for side in ("author", "committer"):
-            if self.is_bot((commit.get(side) or {}).get("login")):
-                return True
-        return False
+        """A commit the agent pushed: BOTH author and committer are ours.
+
+        A commit whose author login matches but whose committer is someone
+        else was not pushed by the agent; a spoofed author email must not
+        hide an external commit from the delta.
+        """
+        author = (commit.get("author") or {}).get("login")
+        committer = (commit.get("committer") or {}).get("login")
+        return self.is_bot(author) and self.is_bot(committer)
 
     def mentions(self, body: str | None) -> bool:
         # Match the router: a mention inside a fenced block, inline code or a
@@ -342,14 +346,19 @@ def fetch_newest_comments(path: str, total: int | None,
     return batch[-limit:], truncated, total
 
 
+def parse_last_page(text: str) -> int | None:
+    """The last page number from a Link header, or None."""
+    match = re.search(r'[?&]page=(\d+)>;\s*rel="last"', text or "")
+    return int(match.group(1)) if match else None
+
+
 def last_page(path: str) -> int | None:
     """The last page number at per_page=100 from the Link header, or None."""
     sep = "&" if "?" in path else "?"
     proc = subprocess.run(["gh", "api", "-i", f"{path}{sep}per_page=100"],
                           capture_output=True, timeout=120)
     text = (proc.stdout or b"").decode("utf-8", "replace")
-    match = re.search(r'[?&]page=(\d+)>;\s*rel="last"', text)
-    return int(match.group(1)) if match else None
+    return parse_last_page(text)
 
 
 def fetch_latest(path: str, limit: int) -> tuple[list, bool]:
@@ -1071,9 +1080,9 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
         added = sorted(set(now_labels) - set(old_labels))
         removed = sorted(set(old_labels) - set(now_labels))
         if added:
-            meta.append("- labels added: " + ", ".join(added))
+            meta.append("- labels added: " + ", ".join(flat(x, 60) for x in added))
         if removed:
-            meta.append("- labels removed: " + ", ".join(removed))
+            meta.append("- labels removed: " + ", ".join(flat(x, 60) for x in removed))
     else:
         meta.extend(label_events)
     if (cursor.get("state") or "open") != state:
@@ -1091,7 +1100,9 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
             meta.append(f"- merge state {was_merge} -> {now_merge}")
     old_ms = cursor.get("milestone") or ""
     now_ms = ((data.get("pr") or data.get("issue") or {}).get("milestone") or {}).get("title") or ""
-    if old_ms != now_ms:
+    # A v1 cursor never stored a milestone; without this guard its absence
+    # would read as "no milestone" and invent a change on the first v2 turn.
+    if cursor.get("milestone") is not None and old_ms != now_ms:
         meta.append(f"- milestone changed from \"{old_ms or 'none'}\" to \"{now_ms or 'none'}\"")
     section("Thread metadata", meta)
 
@@ -1256,9 +1267,14 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
     section("Other events", events[-MAX_EVENTS:])
 
     # Hierarchy: the full block was sent on the first turn; only relations
-    # that changed since are worth a line.
-    if cursor.get("hierarchy") is not None and data.get("hierarchy") is not None:
-        section("Hierarchy", hierarchy_delta(cursor["hierarchy"], data["hierarchy"]))
+    # that changed since are worth a line. A cursor without a hierarchy (a
+    # v1 archive, or a first read that failed) gets the summary now instead
+    # of waiting another turn.
+    if data.get("hierarchy") is not None:
+        if cursor.get("hierarchy") is None:
+            section("Hierarchy", hierarchy_full(data["hierarchy"]))
+        else:
+            section("Hierarchy", hierarchy_delta(cursor["hierarchy"], data["hierarchy"]))
 
     if not sections:
         return "", 0
@@ -1271,6 +1287,24 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
         "",
     ]
     return "\n".join(header + sections), items
+
+
+def hierarchy_full(entries: list) -> list[str]:
+    """Every tracked issue with its relations, one line each."""
+    lines: list[str] = []
+    for e in entries:
+        num = e.get("number")
+        if num is None:
+            continue
+        rel: list[str] = []
+        if e.get("parent"):
+            rel.append(f"parent #{e['parent']}")
+        for label, key in (("sub-issues", "subs"), ("blocked by", "blocked_by"), ("blocks", "blocking")):
+            vals = sorted(int(n) for n in (e.get(key) or []))
+            if vals:
+                rel.append(label + " " + ", ".join(f"#{n}" for n in vals))
+        lines.append(f"- #{num}: " + ("; ".join(rel) if rel else "no relations"))
+    return lines
 
 
 def hierarchy_delta(old: list, new: list) -> list[str]:
@@ -1289,7 +1323,16 @@ def hierarchy_delta(old: list, new: list) -> list[str]:
     lines: list[str] = []
     for num in sorted(set(was) | set(now)):
         a, b = was.get(num), now.get(num)
-        if a is None or b is None:
+        if a is None and b is not None:
+            lines.append(f"- #{num} newly linked")
+            if b["parent"]:
+                lines.append(f"- #{num} parent -> #{b['parent']}")
+            for name, key in (("sub-issue", "subs"), ("blocked by", "blocked_by"), ("blocks", "blocking")):
+                for n in sorted(b[key]):
+                    lines.append(f"- #{num} {name} added: #{n}")
+            continue
+        if b is None and a is not None:
+            lines.append(f"- #{num} no longer linked")
             continue
         if a["parent"] != b["parent"]:
             lines.append(f"- #{num} parent -> #{b['parent'] if b['parent'] else 'none'}")

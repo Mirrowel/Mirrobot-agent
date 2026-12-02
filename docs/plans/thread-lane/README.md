@@ -59,7 +59,7 @@ pays for it.
 | `bot-reply` skill routing block | Standing orders' task table + opencode's own skill listing |
 | Three lanes and three context builders | One `thread-turn.yml` and one `thread_context.py` |
 | Separate FIRST/FOLLOW-UP protocols | One protocol that branches on the kit's stated review type |
-| `/mirrobot-review` command | Natural language; the request names the job |
+| Retired `/mirrobot-review` command | Natural language; the request names the job |
 
 ## The turn message
 

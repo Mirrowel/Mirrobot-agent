@@ -35,6 +35,11 @@ fail() { echo "::error::$*"; exit 1; }
 # One line, single spaces: comparisons ignore the source's line breaks.
 norm() { tr '\n' ' ' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//'; }
 
+# Exactly one Exceptions section: a second heading could hold the real
+# ruling while the first says "None".
+exc_headings=$(grep -cE '^### .*Exceptions' "$REPORT" || true)
+[ "$exc_headings" -eq 1 ] || fail "Compliance report must contain exactly one Exceptions section (found ${exc_headings:-0})."
+
 section=$(awk '/^### .*Exceptions/{f=1;next} f&&/^### /{f=0} f' "$REPORT")
 [ -n "$section" ] || fail "Compliance report has no Exceptions section (### ⚖️ Exceptions)."
 
@@ -44,10 +49,23 @@ if printf '%s' "$section" | grep -qF '[AI to complete'; then
   fail "The Exceptions section still holds its template placeholder; it was not ruled on."
 fi
 
-accepted=$(printf '%s' "$section" | grep -cE '\*\*Ruling:\*\*[[:space:]]*\*\*Accepted\.?\*\*' || true)
-rulings=$(printf '%s' "$section" | grep -c 'Ruling:' || true)
+# Classify every Ruling line by its first word, not by its markup: bold,
+# unbolded, upper case and a trailing period all count. Anything that is not
+# Accepted or Denied is malformed and fails closed.
+rulings=0; accepted=0; malformed=""
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  rulings=$((rulings + 1))
+  verdict=$(printf '%s' "$line" | sed -E 's/.*Ruling:[[:space:]]*//; s/[*`]//g; s/^[[:space:]]+//; s/[[:space:]].*$//' | tr 'A-Z' 'a-z' | sed 's/\.$//')
+  case "$verdict" in
+    accepted) accepted=$((accepted + 1)) ;;
+    denied) ;;
+    *) malformed="${malformed}${line} " ;;
+  esac
+done < <(printf '%s\n' "$section" | grep -E 'Ruling:' || true)
+[ -z "$malformed" ] || fail "The Exceptions section has a ruling that is neither Accepted nor Denied."
 if [ "$rulings" -eq 0 ]; then
-  # No ruling line: only ruling-shaped text (a citation or a bare acceptance)
+  # No ruling line: only ruling-shaped text (a citation or a bold acceptance)
   # is a problem; prose that merely says "waiver request" is not.
   if printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*|\*\*Request:\*\*|\*\*Accepted\*\*|Ruling:'; then
     fail "The Exceptions section cites a waiver or request, or states an acceptance, without a Ruling line."
@@ -59,10 +77,21 @@ if [ "$accepted" -gt 0 ] && ! printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*
 fi
 
 # The roster file may separate logins with commas, semicolons or newlines,
-# in any case; normalize to ",login,login,".
-roster=",$(tr -s '[:space:],;' '\n' < "$ROSTER" | tr 'A-Z' 'a-z' | awk 'NF' | paste -sd ', ' -),"
-roster=",$(printf '%s' "$roster" | tr -d ' ' | sed 's/^,//;s/,$//'),"
+# in any case; normalize to ",login,login,". paste gets a single-character
+# delimiter: a two-character delimiter cycles and fuses adjacent logins.
+roster_logins=$(tr -s '[:space:],;' '\n' < "$ROSTER" | tr 'A-Z' 'a-z' | awk 'NF' | sort -u)
+[ -n "$roster_logins" ] || fail "The trusted roster is empty."
+roster=",$(printf '%s' "$roster_logins" | paste -sd, -),"
 on_roster() { case "$roster" in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+# The agent's own identity is a direct collaborator, so it appears in the
+# roster. It is never a waiver source: the auditor cannot grant itself an
+# exception by posting a comment.
+bots=","
+if [ -n "${BOT_NAMES_JSON:-}" ] && command -v jq >/dev/null 2>&1; then
+  bots=",$(printf '%s' "$BOT_NAMES_JSON" | jq -r '.[]?' 2>/dev/null | tr 'A-Z' 'a-z' | paste -sd, -),"
+fi
+is_bot() { case "$bots" in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 
 verified=0
 while IFS= read -r line; do
@@ -88,6 +117,7 @@ while IFS= read -r line; do
   [ -n "$url" ] || fail "The waiver from @$login names no comment URL."
   [ -n "$quote" ] || fail "The waiver from @$login carries no quoted text."
   case "$cid" in ''|*[!0-9]*) fail "The waiver from @$login names a malformed comment URL." ;; esac
+  is_bot "$login" && fail "The waiver author @$login is the agent's own identity; the agent cannot waive a finding."
   on_roster "$login" || fail "The waiver author @$login is not on the trusted roster."
   # One JSON response for both fields: a body with tabs or line breaks must
   # survive intact.

@@ -663,8 +663,9 @@ jobs:
           if [ "$THREAD_TYPE" = "issue" ]; then
             hier="$THREAD_NUMBER"
           elif [ "$THREAD_TYPE" = "pr" ]; then
-            hier=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences --jq '[.closingIssuesReferences[].number] | join(",")' 2>/dev/null || true)
-            hier="${THREAD_NUMBER},${hier}"
+            closing=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || true)
+            hier="$THREAD_NUMBER"
+            [ -n "$closing" ] && hier="$THREAD_NUMBER $closing"
           fi
           args=(--repo "$GITHUB_REPOSITORY" --type "$THREAD_TYPE" --number "$THREAD_NUMBER"
                 --head "$head" --out /tmp/mirrobot-context/timeline.md
@@ -696,8 +697,12 @@ jobs:
           # The full hierarchy block belongs to the first turn only; a
           # resumed turn carries the relation changes in its delta.
           if [ "$mode" = "full" ] && { [ "$THREAD_TYPE" = "issue" ] || [ "$THREAD_TYPE" = "pr" ]; }; then
-            refs="${hier#*,}"
-            [ "$THREAD_TYPE" = "issue" ] && refs="$THREAD_NUMBER"
+            if [ "$THREAD_TYPE" = "pr" ]; then
+              refs=""
+              case "$hier" in *" "*) refs="${hier#* }" ;; esac
+            else
+              refs="$THREAD_NUMBER"
+            fi
             if [ -n "$refs" ]; then
               hblock=$(bash /tmp/post/issue-hierarchy.sh "$GITHUB_REPOSITORY" $refs 2>/dev/null || true)
               if [ -n "$hblock" ]; then

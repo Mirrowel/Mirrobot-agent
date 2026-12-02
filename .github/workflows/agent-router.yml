@@ -135,7 +135,7 @@ jobs:
             esac
             if [ "$authorized" = "no" ] && [ -n "$TRUSTED_USERS" ]; then
               author_check=$(printf '%s' "$TRUSTED_USERS" | tr ',' '\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z')
-              if printf '%s\n' "$author_check" | grep -qx "$author_lc"; then
+              if printf '%s\n' "$author_check" | grep -qxF "$author_lc"; then
                 authorized=yes
               fi
             fi
@@ -311,7 +311,7 @@ jobs:
             esac
             if [ "$authorized" = "no" ] && [ -n "$TRUSTED_USERS" ]; then
               author_check=$(printf '%s' "$TRUSTED_USERS" | tr ',' '\n' | tr -d '[:space:]' | tr 'A-Z' 'a-z')
-              if printf '%s\n' "$author_check" | grep -qx "$author_lc"; then
+              if printf '%s\n' "$author_check" | grep -qxF "$author_lc"; then
                 authorized=yes
               fi
             fi
