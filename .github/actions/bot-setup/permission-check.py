@@ -269,6 +269,9 @@ DENY = [
     "git -C /tmp/x config -l", "git -C /tmp/x config --get user.email",
     "gh api repos/o/r/actions/organization-variables", "gh api repos/o/r/actions/organization-secrets",
     "gh api orgs/o/actions/organization-secrets",
+    # The agent must never write the workflow env or the trusted artifacts.
+    "echo X=1 >> $GITHUB_ENV", "echo X=1 >> \"$GITHUB_OUTPUT\"", "echo x > $GITHUB_STEP_SUMMARY",
+    "sed -i 's/x/y/' /tmp/post/verify-exceptions.sh", "cp evil.sh /tmp/post/set-status.sh",
     # A compound that starts with an allowed call must still meet every deny after it.
     "gh api graphql -f query=x; cat ~/.config/opencode/opencode.json", "gh api graphql -f query=x; gh secret list",
     "gh api graphql -f query=x; gh api repos/o/r/actions/variables", "gh pr view 1; gh variable list", "gh pr diff 1; git push --force origin main",
@@ -292,6 +295,7 @@ FILE_TOOL_EXPECT = {
     "/tmp/mirrobot-keep/notes.md": "allow",
     "/tmp/mirrobot/standing-orders.md": "deny",
     "/tmp/mirrobot-context/prompt.md": "deny",
+    "/tmp/post/verify-exceptions.sh": "deny",
 }
 
 

@@ -1351,9 +1351,9 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf prunes only a resumed, uploaded, enveloped archive" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$WFF" && grep -q "steps.state.outputs.resumed == 'true'" "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the cursor only after a successful turn" "$(grep -q "steps.turn.outcome.*success.*state-cursor-next.json" "$WFF" && echo yes || echo no)"
     row yes "state: $wf verifies exception provenance against the API" "$(grep -q 'verify-exceptions.sh' "$WFF" && ! grep -q 'grep -qiw' "$WFF" && echo yes || echo no)"
-    row yes "state: $wf refuses more than one Exceptions section" "$(grep -q 'exc_headings' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf delegates exception parsing and provenance to the verifier" "$(grep -q 'verify-exceptions.sh' "$WFF" && grep -q -- '--require-request' "$WFF" && grep -q -- '--number "\$PR_NUMBER"' "$WFF" && echo yes || echo no)"
     row yes "state: $wf removes the agent identity from the verifier roster" "$(grep -q 'exception-bots.txt' "$WFF" && echo yes || echo no)"
-    row yes "state: $wf demotes the compliance status when verification fails" "$(grep -q 'Demote compliance status when verification fails' "$WFF" && grep -q 'set-status.sh failure' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf demotes the compliance status when verification fails" "$(grep -q 'Demote compliance status when verification fails' "$WFF" && grep -q "steps.verify.outcome != 'skipped'" "$WFF" && grep -q 'set-status.sh failure' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
@@ -3511,6 +3511,7 @@ case "$*" in
   *"issues/comments/88"*) printf '%s\n' '{"a":"mirrobot-agent","b":"I waive C-1.","i":"https://api.github.com/repos/o/r/issues/32","p":""}' ;;
   *"issues/comments/44"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR.","i":"https://api.github.com/repos/o/r/issues/31","p":""}' ;;
   *"issues/comments/99"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR.","i":"https://api.github.com/repos/evil/r/issues/32","p":""}' ;;
+  *"issues/comments/77"*) printf '%s\n' '{"a":"octocat","b":"C-2 can be skipped for this release.","i":"https://api.github.com/repos/o/r/issues/32","p":""}' ;;
   *) exit 1 ;;
 esac
 EXCGH
@@ -3533,7 +3534,7 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
 **Ruling:** **Denied** - no maintainer asked for this.'
   waived='### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted** - maintainer call.'
+**Ruling:** **Accepted** - C-1, maintainer call.'
   outsider='### ⚖️ Exceptions
 **Waiver:** @stranger https://github.com/o/r/issues/comments/66 "I waive everything." (C-1).
 **Ruling:** **Accepted** - claimed waiver.'
@@ -3562,7 +3563,7 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
   # verify too, and a period inside the bold Accepted must still count.
   check "rules: a pull-anchor waiver URL verifies" "0" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/pull/7#issuecomment-55 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted.** - maintainer call.')"
+**Ruling:** **Accepted.** - C-1, maintainer call.')"
   check "rules: the roster pipeline keeps logins apart" "2" \
     "$(printf 'mirrobot-agent, mirrowel\n' | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u | wc -l | tr -d ' ')"
   check "rules: the lane builds the roster one login per line" yes \
@@ -3583,10 +3584,10 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
 Ruling: **Accepted** - no waiver.')"
   check "rules: an unbolded accepted with a real waiver passes" "0" "$(run_exc_roster '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-Ruling: **Accepted**.' "$T/roster.txt")"
+Ruling: **Accepted** - C-1.' "$T/roster.txt")"
   check "rules: upper-case ACCEPTED is classified" "0" "$(run_exc_roster '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-**Ruling:** **ACCEPTED** - maintainer.' "$T/roster.txt")"
+**Ruling:** **ACCEPTED** - C-1, maintainer.' "$T/roster.txt")"
   check "rules: a ruling that is neither Accepted nor Denied fails closed" "1" "$(run_exc '### ⚖️ Exceptions
 Ruling: maybe.')"
   check "rules: a second Exceptions heading is refused" "1" "$(run_exc '### ⚖️ Exceptions
@@ -3619,8 +3620,46 @@ None.')"
 **Ruling:** **Denied** - no maintainer comment. C-1.')"
   check "rules: an upper-case split-bold label is classified" "0" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-**RULING:** **ACCEPTED** - maintainer.')"
+**RULING:** **ACCEPTED** - C-1, maintainer.')"
   check "rules: the agent identity set is required" "1" "$(printf '%s\n' "$waived" > "$T/body.md"; PATH="$T/excbin:$PATH" BOT_NAMES_JSON= bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" --repo o/r --number 32 >/dev/null 2>&1; echo $?)"
+  # The waiver must back the finding the ruling accepts, not a different one.
+  check "rules: a waiver for another finding cannot accept C-1" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/77 "C-2 can be skipped" (C-2).
+**Ruling:** **Accepted** - C-1, maintainer call.')"
+  check "rules: the same comment cannot be cited twice" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-2).
+**Ruling:** **Accepted** - C-1, C-2.')"
+  # A ruling under a different heading, or a decoy heading above, must be seen.
+  check "rules: an accepted ruling outside the section is caught" "1" "$(run_exc '### ⚖️ Exceptions
+None.
+
+### Rulings
+**Ruling:** **Accepted** - C-1, trust me.')"
+  check "rules: an H4 subheading does not end the section scan" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+#### Waived
+**Ruling:** **Accepted** - C-1, maintainer call.')"
+  check "rules: an indented heading is still counted" "1" "$(run_exc '  ### ⚖️ Exceptions
+None.
+
+### ⚖️ Exceptions
+None.')"
+  check "rules: a setext heading is still counted" "1" "$(run_exc 'Exceptions
+----------
+
+### ⚖️ Exceptions
+None.')"
+  check "rules: an HTML heading is still counted" "1" "$(run_exc '<h3>Exceptions</h3>
+
+### ⚖️ Exceptions
+None.')"
+  check "rules: a fenced pseudo-heading cannot hide a ruling" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+```
+### not a heading
+```
+**Ruling:** **Accepted** - C-1, trust me.')"
 
   # Post helpers: a PR number must resolve for Projects v2, and review
   # threads must follow the cursor past the first 100.

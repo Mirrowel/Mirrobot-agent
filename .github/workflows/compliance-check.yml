@@ -849,7 +849,7 @@ jobs:
           ---
 
           ### ⚖️ Exceptions
-          [AI to complete: rule on each exception request or maintainer waiver here, then remove this line]
+          [AI to complete: rule on each exception request or maintainer waiver here, then remove this line. A waiver is `**Waiver:** @login <comment-url> "<exact quote>" (C-n)` and its ruling names the same id: `**Ruling:** **Accepted** - C-n, reason.` or `**Ruling:** **Denied** - C-n, reason.`. Otherwise write "None."]
 
           ---
 
@@ -1263,6 +1263,7 @@ jobs:
           fi
 
       - name: Verify Compliance Review Footers
+        id: verify
         if: always() && github.event_name == 'workflow_dispatch'
         # No continue-on-error: repair-path failures must FAIL this step
         # loudly (the no-candidate path above exits 0 softly).
@@ -1277,8 +1278,8 @@ jobs:
           # Degenerate-env guard (see pr-review.yml twin): empty RUN_STARTED
           # would match everything - fail loudly instead of auditing blind.
           if [ -z "${RUN_STARTED:-}" ] || [ -z "${PR_HEAD_SHA:-}" ]; then
-            echo "::error::RUN_STARTED/PR_HEAD_SHA missing from env - cannot attribute comments to this run. Skipping verification."
-            exit 0
+            echo "::error::RUN_STARTED/PR_HEAD_SHA missing from env - cannot attribute comments to this run. Failing closed."
+            exit 1
           fi
           sleep 5  # Wait for API consistency
 
@@ -1349,28 +1350,8 @@ jobs:
             fi
           fi
 
-          # Exception provenance: a report may not grant itself an exception.
-          # A dispatched request must be quoted and ruled on; an accepted
-          # waiver must name a roster member. A casual comment is not a waiver.
-          exceptions_section=$(printf '%s' "$current_body" | awk 'tolower($0) ~ /^#{3,6}[[:space:]]+.*exceptions/ {f=1;next} f && tolower($0) ~ /^#{3,6}[[:space:]]/ {f=0} f')
-          exc_headings=$(printf '%s' "$current_body" | grep -ciE '^#{2,6}[[:space:]]+.*exceptions' || true)
-          if [ "$exc_headings" -ne 1 ]; then
-            echo "::error::The report must contain exactly one Exceptions heading at any level (found ${exc_headings:-0}); a decoy section is not allowed."
-            exit 1
-          fi
-          if [ -z "$exceptions_section" ]; then
-            echo "::error::Compliance report has no Exceptions section (### ⚖️ Exceptions)."
-            exit 1
-          fi
-          # Exception provenance: a report may not grant itself an exception.
-          # Every Accepted ruling must cite a waiver comment that the API
-          # confirms was written by an exact roster member and really says
-          # what the report quotes. A dispatched request is an argument to
-          # rule on; accepting it still needs that waiver.
-          if [ -n "${EXCEPTION_REQUEST:-}" ] && ! printf '%s' "$exceptions_section" | grep -qF '**Request:**'; then
-            echo "::error::An exception request was dispatched but the report does not quote it with a **Request:** line."
-            exit 1
-          fi
+          # Exception provenance: the verifier owns parsing, roster and API
+          # checks; the lane only builds the roster and fails closed.
           roster_file=/tmp/exception-roster.txt
           EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash /tmp/fetch-roster.sh --print \
             | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
@@ -1390,7 +1371,10 @@ jobs:
           fi
           echo "roster for exception provenance: $(wc -l < "$roster_file") login(s)"
           printf '%s\n' "$current_body" > /tmp/compliance-report-body.md
-          bash /tmp/post/verify-exceptions.sh --report /tmp/compliance-report-body.md --roster "$roster_file" --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER"
+          req_flag=()
+          [ -n "${EXCEPTION_REQUEST:-}" ] && req_flag=(--require-request)
+          bash /tmp/post/verify-exceptions.sh --report /tmp/compliance-report-body.md --roster "$roster_file" \
+            --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER" "${req_flag[@]}"
 
           if [ "$needs_fix" = true ]; then
             if [ "$deliberate" = true ]; then
@@ -1423,16 +1407,35 @@ jobs:
 
       - name: Demote compliance status when verification fails
         # The agent sets the compliance-check status before the report is
-        # verified. The status, not the job conclusion, gates the merge, so a
-        # verification failure must demote it; otherwise a self-granted
-        # exception would leave a green required check behind a red job.
-        if: failure()
-        continue-on-error: true
+        # verified. The status, not the job conclusion, gates the merge, so
+        # any verification failure must demote it. This step runs on every
+        # outcome (cancelled included) and fails the job when the demotion
+        # itself cannot be posted, so a green required check cannot outlive a
+        # rejected report.
+        if: always() && steps.verify.outcome != 'skipped'
         env:
           GH_TOKEN: ${{ steps.setup.outputs.token }}
           PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
-          if [ -n "${PR_HEAD_SHA:-}" ]; then
-            bash /tmp/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
-              --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD_SHA" --context compliance-check || true
+          set -uo pipefail
+          if [ "$VERIFY_OUTCOME" = "success" ]; then
+            echo "Verification passed; the agent's status stands."
+            exit 0
           fi
+          if [ -z "${PR_HEAD_SHA:-}" ]; then
+            echo "::error::Verification did not pass and no head SHA is available to demote the status."
+            exit 1
+          fi
+          if ! attempt=$(bash /tmp/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
+              --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD_SHA" --context compliance-check 2>&1); then
+            sleep 3
+            attempt=$(bash /tmp/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
+              --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD_SHA" --context compliance-check 2>&1) || {
+                echo "::error::Could not demote the compliance status; a stale green status may gate the merge. Manual action required."
+                echo "$attempt"
+                exit 1
+              }
+          fi
+          echo "$attempt"
+          echo "Compliance status demoted to failure."
