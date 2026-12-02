@@ -49,7 +49,7 @@ When `true`, a draft PR is reviewed on creation like a non-draft one (and on pus
 ### `OPEN_TRIGGERING`
 **Default:** `true` (seeded). **Type:** perimeter toggle.
 
-By default any GitHub user may summon the agent on demand (mentions and the `/<stem>-check` command). Set `false` and those on-demand summons are accepted only from collaborators and [`TRUSTED_AGENT_USERS`](#trusted_agent_users) members; everyone else dispatches nothing, and the run records the decline. Automatic paths stay open either way: PR auto-reviews, new-issue analysis, and cross-repo mentions (those carry their own `FOREIGN_MENTIONS_USERS` allowlist). For issue comments the check costs no API calls: the author association rides the event. A discussion payload without one resolves a single lookup.
+By default any GitHub user may summon the agent on demand (mentions and the `/<stem>-check` command). Set `false` and those on-demand summons are accepted only from collaborators and [`TRUSTED_AGENT_USERS`](#trusted_agent_users) members; everyone else dispatches nothing, and the run records the decline. Automatic paths stay open either way: PR auto-reviews, new-issue analysis, and cross-repo mentions (those carry their own `FOREIGN_MENTIONS_USERS` allowlist). Inline review-comment summons apply the same gate in the signal and its fork bridge. For issue comments the check costs no API calls: the author association rides the event. A discussion payload without one resolves a single lookup.
 
 *When to use it:* public repos where you want the agent reviewing PRs but not answering strangers' questions; incident mode alongside `AGENT_PAUSED` (which silences everything, this only gates the front door).
 
@@ -64,7 +64,7 @@ mybot, mybot[bot]
 
 **The `[bot]` twin is never assumed.** GitHub app slugs and usernames are *separate namespaces*: someone else can register an app named exactly like your account. The platform therefore never synthesizes a `name[bot]` twin from your account name: an app identity is trusted only when you list its **full name including `[bot]`** in this variable (that listing is your explicit claim that you control that app). A wrong twin here would make the agent adopt a stranger's reviews as its own previous work; it is the most dangerous silent misconfiguration there is.
 
-Resolution at runtime: this variable (comma-separated; logins cannot contain commas, which is why this one is a plain list) **∪** the account login detected live via the API (account mode, credential-proven, so a rename self-heals instantly). The stock fallback (`mirrobot-agent, mirrobot-agent[bot]`) applies only when both are absent; both are identities this project verifiably controls. Bare `mirrobot` is *not* an identity (the username is taken; a spoofed account must never be treated as self); it remains a trigger word.
+Resolution at runtime: this variable (comma-separated; logins cannot contain commas, which is why this one is a plain list) **∪** the account login detected live via the API (account mode, credential-proven, so a rename self-heals instantly). The stock fallback (`mirrobot-agent, mirrobot-agent[bot]`) applies only when both are absent; both are identities this project verifiably controls. The zero-secret dispatchers (Agent Router, PR Review Trigger, Inline Review Comment Router and Bridge) hold no bot token, so they match this variable only; the live `/user` union applies in the agent workflows. Bare `mirrobot` is *not* an identity (the username is taken; a spoofed account must never be treated as self); it remains a trigger word.
 
 ### `BOT_TRIGGERS`
 **Default:** `mirrobot, mirrobot-agent` (seeded). **Type:** comma-separated raw stems.
@@ -74,7 +74,7 @@ Resolution at runtime: this variable (comma-separated; logins cannot contain com
 - `@<stem>`, mention routing (a review is asked for in natural language)
 - `/<stem>-check` and `/<stem>_check`, compliance command
 
-So the default value gives you `@mirrobot`, `@mirrobot-agent`, `/mirrobot-check`, `/mirrobot-agent-check`, all working. Setting the variable **replaces** the set: rename your bot by setting `BOT_TRIGGERS="mybot"` and the mirrobot words stop routing. When unset, stems derive from the resolved identity (account mode answers to its account name); when nothing is set anywhere, the mirrobot words apply.
+So the default value gives you `@mirrobot`, `@mirrobot-agent`, `/mirrobot-check`, `/mirrobot-agent-check`, all working. Setting the variable **replaces** the set: rename your bot by setting `BOT_TRIGGERS="mybot"` and the mirrobot words stop routing. When unset, stems derive from the resolved identity (account mode answers to its account name); when nothing is set anywhere, the mirrobot words apply. The zero-secret dispatchers cannot detect the account login; there, an unset variable derives stems from `BOT_IDENTITIES` or the stock words.
 
 ### `CONTEXT_LIMITS_JSON`
 **Default:** *(full budget template, seeded)*. **Type:** context budget.
@@ -94,7 +94,7 @@ So the default value gives you `@mirrobot`, `@mirrobot-agent`, `/mirrobot-check`
 }
 ```
 
-How much thread context the agent reads, per fetch. The thread lane reads `comments`, `reviews`, `threads-per-review`, `thread-comments`, `discussion-threads`, `discussion-replies` and `body-chars`; the shared PR discussion fetch (the compliance and guest PR context, and the review kit's memory) also reads `own-reviews`, `orphan-threads` and `orphan-thread-comments`.
+How much thread context the agent reads, per fetch. The thread lane reads `comments`, `reviews`, `threads-per-review`, `thread-comments`, `discussion-threads`, `discussion-replies`, `requests` and `body-chars`; the shared PR discussion fetch (the compliance and guest PR context, and the review kit's memory) also reads `own-reviews`, `orphan-threads` and `orphan-thread-comments`.
 
 | Key | Controls |
 |---|---|
@@ -107,6 +107,7 @@ How much thread context the agent reads, per fetch. The thread lane reads `comme
 | `orphan-thread-comments` | Replies per orphaned thread (shared PR discussion fetch) |
 | `discussion-threads` | Newest top-level comment-threads rendered in a discussion session (GitHub Discussions) |
 | `discussion-replies` | Newest replies rendered per discussion comment-thread. Threads with more content than shown carry an explicit "N replies not shown" marker so the agent can retrieve the rest |
+| `requests` | Summons listed in the turn's requests section: the triggering request stays pinned and the newest extras fill the rest, with older ones reported as not shown. Not part of the seeded template; `20` when unset (thread lane) |
 | `body-chars` | Per-post body cap (comments AND review summaries). Longer bodies are cut with a visible `[body truncated]` marker. Count caps alone cannot bound a single 50KB comment; this does |
 
 Everything is *up to*, newest-first, deduped. **The shared PR discussion fetch filters before capping:** filtered posts never consume a slot, and resolved/outdated content stays hidden outside the elevated block. That fetch also overfills its windows and runs at most one cursor catch-up page when noise truncates one; the thread lane reads the newest pages of each collection directly and filters what it renders. Either way the numbers count *content shown*, never content wasted on posts dropped before rendering. Lower the numbers on noisy repos for smaller first prompts; this is the primary cost knob alongside per-agent models. Malformed JSON falls back to per-key defaults; the shared fetch logs a warning.
@@ -127,7 +128,7 @@ Everything is *up to*, newest-first, deduped. **The shared PR discussion fetch f
 ```
 
 Rules:
-- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`.
+- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`. Bootstrap's seeded template spells the guest key `bot-reply-guest`; no lane reads that entry, so set `bot-reply` to override the guest model.
 - Empty string = not set → falls back to the global model: `OPENCODE_MODEL`, or the config's own `model` field. Missing keys: same fallback. Fill what you want, leave the rest.
 - `"fast"` (optional) sets that agent's `small_model`. opencode uses `small_model` for session-title generation, so the override only matters for completeness.
 - Malformed JSON **fails the run with a visible error**: never a silent global fallback.
@@ -179,7 +180,7 @@ What keeps a pack from becoming a side door:
 
 **Private sources.** Private archive links go in the `CONTENT_PACKS_PRIVATE` secret, in the same format; its entries follow the variable's. A private repository, or a link that needs authentication, also uses the `CONTENT_PACK_TOKEN` secret. To make a private archive, zip the pack folder and host it anywhere that serves a direct download.
 
-**What this installation excludes.** A pack may carry `content-packs.exclude.txt` at its root: skill directory names that must not load, one per line. The installer reads that file from **every fetched pack** and combines the lists, so the library owns the lens and an operator who edits the pack changes what both this agent and the proxy load, with no consumer-repo change. A pack that carries an empty list still counts as authoritative. Only when no fetched pack has the file does the consumer repository's `.github/content-packs.exclude.txt` apply, which is the path a fork uses without touching the library. The bundled library excludes what cannot work as an asynchronous GitHub agent: `browse` (needs the operator's logged-in browser), `grilling`, `grill-with-docs` and `improve-codebase-architecture` (they interview a human), `domain-modeling` and `security-audit` (their own workflows). Everything else loads as-is; the boot report names what was discovered.
+**What this installation excludes.** A pack may carry `content-packs.exclude.txt` at its root: skill directory names that must not load, one per line. Blank lines and `#` comments are ignored. The installer reads that file from **every fetched pack** and combines the lists, so the library owns the lens and an operator who edits the pack changes what both this agent and the proxy load, with no consumer-repo change. A pack that carries an empty list still counts as authoritative. Only when no fetched pack has the file does the consumer repository's `.github/content-packs.exclude.txt` apply, which is the path a fork uses without touching the library. This repository commits no exclusion file of its own, so with no pack list nothing is excluded. The bundled library excludes what cannot work as an asynchronous GitHub agent: `browse` (needs the operator's logged-in browser), `grilling`, `grill-with-docs` and `improve-codebase-architecture` (they interview a human), `domain-modeling` and `security-audit` (their own workflows). Everything else loads as-is; the boot report names what was discovered.
 
 #### Tested hosts for a private pack
 
@@ -273,12 +274,12 @@ When you install the platform on another repository, add that repository to the 
 ### `OPENSHARE_SNAPSHOT`
 **Default:** `auto` (unset). **Type:** enum (`auto`, `always`, `never`).
 
-Controls the stored snapshot artifact. `auto` stores one only when the run has **no live share**: the offline page replaces the live one, and a live share can be read later by the decryptor. `always` also builds and stores a page when a live share exists. `never` stores none; the family archive is still uploaded and the decryptor recovers its raw session exports (or reads the live share). Stored snapshots are short-lived (7 days); the archive is kept for 30 days.
+Controls the stored snapshot artifact. `auto` stores one only when the run has **no live share**: the offline page replaces the live one, and a live share can be read later by the decryptor. `always` also builds and stores a page when a live share exists; that page comes from the worker, and a failed worker fetch falls back to a local build from the exports. Without a live share the page is always built locally from the exports. `never` stores none; the family archive is still uploaded and the decryptor recovers its raw session exports (or reads the live share). A failed snapshot build never fails the run: the archive keeps the raw exports and the reason is recorded. Stored snapshots are short-lived (7 days); the archive is kept for 30 days.
 
 ### `SESSION_STATE_KEEP_HISTORY` (optional)
 **Default:** unset (superseded archives are pruned). **Type:** boolean.
 
-Unset means the newest archive replaces the previous one for the same lane and thread: after a successful upload the superseded archives are deleted. A stateful lane (thread and compliance) prunes only when its run actually resumed the previous session and its upload carries the workflow envelope, because the newest archive then contains every earlier turn. The stateless guest lane prunes its superseded archives for the same foreign thread after every successful enveloped upload. No lane prunes after a failed upload. Set to `true` to keep them until their 30-day retention expires. Superseded snapshots for the thread are pruned the same way.
+Unset means the newest archive replaces the previous one for the same lane and thread: after a successful upload the superseded archives are deleted. A stateful lane (thread and compliance) prunes only when its run actually resumed the previous session and its upload carries the workflow envelope, because the newest archive then contains every earlier turn. The stateless guest lane prunes its superseded archives for the same foreign thread after every successful enveloped upload. No lane prunes after a failed upload. Set to `true` to keep them until their 30-day retention expires. Superseded snapshots for the thread are pruned the same way. Pruning is best-effort: `prune-state-artifacts.sh --dry-run` previews it, a listing or delete failure warns, and the 30-day retention remains the backstop.
 
 ### `OPENSHARE_BUNDLE_URL`
 **Default:** absent (= the released master line of the [OpenShare](https://github.com/Mirrowel/OpenShare) repo). **Type:** URL.
@@ -287,7 +288,7 @@ Override for where the OpenShare plugin bundle **and** the passive snapshot tool
 
 ## The label palette
 
-Not a variable. One committed file, `.github/labels.txt`, one line per label (`name|color|class|who|description`), is the whole label system's source: [Agent Bootstrap](workflows/agent-bootstrap.md) seeds GitHub labels from it, and before each thread turn the workflow fetches the repository's live labels and renders exactly those into the prompt, so the agent applies only what exists and never creates a label. No file means labeling is off. The format, the classes and how to change it: [customization.md](customization.md#the-label-palette).
+Not a variable. One committed file, `.github/labels.txt`, one line per label (`name|color|class|who|description`), is the whole label system's source: [Agent Bootstrap](workflows/agent-bootstrap.md) seeds GitHub labels from it, and before each home thread turn the workflow fetches the repository's live labels and renders exactly those into the prompt, so the agent applies only what exists and never creates a label. No file means labeling is off. The format, the classes and how to change it: [customization.md](customization.md#the-label-palette).
 
 ## Secrets
 
@@ -306,6 +307,8 @@ gh secret set OPENCODE_CONFIG_JSON -R <owner>/<repo> < my-config.min.json    # b
 ```powershell
 Get-Content my-config.min.json | gh secret set OPENCODE_CONFIG_JSON -R <owner>/<repo>   # PowerShell
 ```
+
+The minifier (`minify_json_secret.py`) reads a file or `-` for stdin, rejects invalid UTF-8 and NaN/Infinity, warns on duplicate object keys and when the minified value exceeds GitHub's 48 KB per-secret limit, and `-o` writes byte-exact UTF-8 with no trailing newline; stdout adds one newline. `--check` validates without emitting JSON, `-q` suppresses the notes, and the exit codes are 0 success, 1 runtime error, 2 usage error.
 
 Runtime lifecycle: written `chmod 600`, every credential leaf inside it (provider API keys, MCP header values, credential-bearing URLs) registered with `::add-mask::` so no later step can echo one, then **deleted seconds after opencode boots** (opencode reads the config once at startup; the cleanup waiter deletes it after boot and an `always()` step removes it on every exit path). bot-setup warns when the secret's permission block drifts from the committed example. The comparison is **effective-verdict based** (`permission-drift.py` in the bot-setup action): opencode evaluates ordered rules last-match-wins, so a deny that exists as a key but is shadowed by a later allow counts as loosened, and a rewritten glob that still covers the example's space counts as intact. Your additions, stricter flips, and reordered-but-equivalent sections stay silent. The warning is count-only (run logs are public) and informational; the secret always wins.
 
@@ -332,7 +335,7 @@ gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when pr
 Present account token → account mode; else App pair → app mode; else workflows fail with a clear error.
 
 ### `SESSION_ARTIFACT_PUBKEY` (optional)
-RSA **public** key (PEM) sealing the session archive, the snapshot artifact and the summary blob. The current format (`MRB3`) compresses the payload with xz, encrypts it once with AES-256-CBC + HMAC-SHA256, and wraps the content key for the operator (RSA-OAEP); the same file carries a second wrap for the workflow under `SESSION_STATE_KEY`. Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` generates the pair, sets the secret and keeps the private key locally. See [security.md](security.md#encrypted-session-sharing).
+RSA **public** key (PEM) sealing the session archive, the snapshot artifact and the summary blob. The current format (`MRB3`) compresses the payload with xz, encrypts it once with AES-256-CBC + HMAC-SHA256, and wraps the content key for the operator (RSA-OAEP); the same file carries a second wrap for the workflow under `SESSION_STATE_KEY`. Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` generates the pair, offers to set the secret through `gh`, prints the manual steps otherwise, and keeps the private key local. The archive is authenticated before decryption, so a modified file or a wrong key fails instead of producing partial JSON. See [security.md](security.md#encrypted-session-sharing).
 
 ### `SESSION_STATE_KEY` (optional, required for resume)
 128 hex characters (64 bytes), used by workflows to open the same archive the operator opens with the RSA key. Two envelopes around one payload, not two copies: the state key opens the same bytes as the operator key, and the workflow envelope is what lets a later run restore the session. Generate once and store as a repo secret:
@@ -341,7 +344,7 @@ RSA **public** key (PEM) sealing the session archive, the snapshot artifact and 
 openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>
 ```
 
-Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (30 days), then replacing it.
+Without it the exporter warns and seals the archive for the operator only; the artifacts remain readable but no run can resume from them. Rotate by keeping the old value for the archive retention window (30 days), then replacing it. An archive opened with a wrong or rotated-out key fails authentication; the run falls back to a fresh session and reports why.
 
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
 Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.
@@ -393,13 +396,15 @@ Shape highlights (see the EXAMPLE for every key):
 
 ```json
 {
-  "servers": { "https://<your-openshare-worker>": { "token": "osk_…" } },
-  "authLogin": "…", "authPassword": "…",
+  "servers": { "https://<your-openshare-worker>": { "token": "osk_scoped_token_here" } },
+  "authLogin": "<viewer-login>", "authPassword": "<viewer-password>",
   "ttlHours": 2160, "shareMode": "all",
   "urlFileFormat": "json",
   "meta": { "repo": "${GITHUB_REPOSITORY}", "run": "${GITHUB_RUN_ID}", "lane": "${GITHUB_WORKFLOW}" }
 }
 ```
+
+The EXAMPLE is never loaded; the workflows read only the sealed secret. The template also carries `modelLabel`, `announceStderr` and `urlFile`; leave `urlFile` unset because the workflows pass `OPENSHARE_URL_FILE`.
 
 Use a **scoped** CI token (reaches only its own shares; mint with your user's full token via `POST /api/token {"kind":"scoped"}`). See the [OpenShare CI docs](https://github.com/Mirrowel/OpenShare). The `meta` values interpolate from the runner env, so every share is labeled with repo/run/lane in the worker's admin listing.
 
@@ -408,6 +413,22 @@ When set, bot-setup fetches the released OpenShare plugin bundle from the OpenSh
 Related variables: [`OPENSHARE_PASSIVE`](#openshare_passive) (opt out of the passive track), [`OPENSHARE_SNAPSHOT`](#openshare_snapshot) (stored snapshot policy) and [`OPENSHARE_BUNDLE_URL`](#openshare_bundle_url) (track the dev branch). Related secrets: [`SESSION_ARTIFACT_PUBKEY`](#session_artifact_pubkey-optional) (operator key) and [`SESSION_STATE_KEY`](#session_state_key-optional-required-for-resume) (workflow resume key).
 
 **Rotation:** share viewer password = edit the gitignored config, re-run the `gh secret set` line above. Token = rotate via the OpenShare API, update the config, re-seal.
+
+## Local session decryptor
+
+`decrypt_share_link.py` is operator tooling, not a workflow knob. It needs Python 3 and `openssl` on PATH; `gh` is optional for repository and token discovery, and `rich` only improves the TUI. Its settings live in `~/.config/mirrobot/config.json`; the interactive settings screen and `python decrypt_share_link.py config set <key> <value>` write that file, and `config show` prints it with the token masked. `MIRROBOT_SHARE_KEY` overrides the private key path.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `private_key_path` | `~/.config/mirrobot/share-link.pem` | Operator RSA private key |
+| `persist` | `false` | Write a decryption log; the file is created only when enabled |
+| `log_path` | `~/.config/mirrobot/decryptions.jsonl` | Log destination |
+| `session_cache_days` | `30` | Evict saved sessions older than this on each save; `0` keeps them |
+| `library_dir` | `sessions/` beside the script | Decrypted archive library |
+| `github_token` | empty | Private repositories and artifact downloads |
+| `repo` | empty | `owner/name`; otherwise `gh repo` or the git remote |
+
+Besides the interactive menu, `run <id>` inspects one run, `--file <path>` opens a downloaded `.enc` artifact, `--save` writes without opening a browser, `--open` writes and opens it, `library` lists saved sessions, `setup` manages the keypair, and `--self-test` round-trips both formats. `--token` and `--repo` override the saved values for one invocation. The default library is repo-local, and entries older than `session_cache_days` are evicted on the next save; a config still pointing `library_dir` at the pre-2026-11 global cache (`~/.cache/mirrobot/sessions`) migrates to the repo-local default.
 
 ## Interaction cheatsheet
 

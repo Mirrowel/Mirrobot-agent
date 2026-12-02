@@ -117,7 +117,7 @@ flowchart TB
         S5["5 · Prompt assembled from parts<br/>(38 parts → 13 mode manifests)"]
         S6["6 · OpenCode session<br/>the agent does the work"]
         S7["7 · Verification: footer/SHA checks,<br/>repair, reactions"]
-        S8["8 · Sealed session archive (MRB3, 30 days)<br/>+ offline snapshot (7 days, no live share by default)"]
+        S8["8 · Sealed session archive (MRB3, 30 days, when SESSION_ARTIFACT_PUBKEY is set)<br/>+ offline snapshot (7 days, no live share by default)"]
         S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8
     end
 
@@ -136,16 +136,17 @@ And the platform checks itself: a fixture suite and prompt structural checks run
 
 Copy `.github/` and `mrb3.py` from this repo into yours, on the default branch. That's the whole runtime: workflows, prompts, scripts, the composite action, and the MRB3 archive sealer.
 
-Two optional companions, each enabling one feature:
+Optional companions:
 
 | Also copy | Enables |
 |---|---|
-| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally. The run browser lists thread/compliance/guest runs, paginated and grouped by thread; selecting one shows the **live share first** (read from the run's annotation, so nothing is downloaded for it), then offers the raw session family and the stored snapshot page, which opens straight from disk (`file://`). Pasting a block decrypts on one Enter. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Public repos need no token; private ones take one in settings (Checks: read). Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. Live sharing (optional, [OpenShare](https://github.com/Mirrowel/OpenShare)) is documented in [configuration.md](docs/configuration.md#openshare_config_json-optional). |
+| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally. The run browser lists thread/compliance/guest runs newest first, with the thread label shown when it changes; selecting one shows the **live share first** (read from the run's annotation, so nothing is downloaded for it), then offers the raw session family and the stored snapshot page, which opens straight from disk (`file://`). Pasting a block decrypts on one Enter. It opens the current MRB3 archives and the older MRB1 link form. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt), and cached sessions older than 30 days are pruned by default. Listing runs and reading a live link need no token on a public repo; artifact downloads and private repos need one (Checks: read). Its `setup` mode generates the keypair, offers to set the `SESSION_ARTIFACT_PUBKEY` secret through `gh`, and keeps the private key local. Settings live in `~/.config/mirrobot/config.json` (see [configuration.md](docs/configuration.md#local-session-decryptor)). Live sharing (optional, [OpenShare](https://github.com/Mirrowel/OpenShare)) is documented in [configuration.md](docs/configuration.md#openshare_config_json-optional). |
 | `tools/mention-worker/` | Cross-repo guest mode, the agent answering mentions in repos it's not installed in |
+| `minify_json_secret.py` | Minifying the `OPENCODE_CONFIG_JSON` secret to one line (RFC 8259-strict; warns above GitHub's 48 KB secret limit) |
 
 ### 2. Pick an identity
 
-**Option A: bot account** (recommended): a dedicated user account with a **classic PAT, `public_repo` scope only** (no `workflow` scope; the platform rejects it), invited to the repo as a collaborator with Write.
+**Option A: bot account** (recommended): a dedicated user account with a **classic PAT, `public_repo` scope for a public repository (`repo` for a private one)** (no `workflow` scope; the platform rejects it), invited to the repo as a collaborator with Write.
 
 **Option B, GitHub App**: [create an App](https://docs.github.com/en/apps/creating-github-apps) with read/write on the surfaces the lanes use: **Contents · Issues · Pull requests · Discussions · Commit statuses · Actions**, install it on the repo. App mode needs **Variables: write** only if Agent Bootstrap should seed through the App.
 
@@ -162,8 +163,8 @@ Presence of the account token selects account mode automatically; otherwise the 
 | + identity | `ACCOUNT_GH_TOKEN` (account mode), or `BOT_APP_ID` + `BOT_PRIVATE_KEY` (App mode) |
 
 ```bash
-# minify the template (or your own config) to one line first:
-python minify_json_secret.py .github/actions/bot-setup/permissions.example.json > config.min.json
+# minify the template (or your own config) to one byte-exact line first:
+python minify_json_secret.py .github/actions/bot-setup/permissions.example.json -o config.min.json
 
 gh secret set OPENCODE_MODEL       -R <owner>/<repo> --body "anthropic/claude-sonnet-4"   # skip when the config carries "model"
 gh secret set OPENCODE_CONFIG_JSON -R <owner>/<repo> < config.min.json        # bash/macOS/Linux
@@ -188,6 +189,8 @@ Then run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow
 
 `Settings → Rules → Rulesets → New ruleset`, targeting your default branch: require a pull request before merging, and require the **`compliance-check`** status. Now nothing merges until the agent's audit passes. Two toggles to leave off: "Restrict updates" (with an admin-only bypass it deadlocks bot merges entirely) and "Require approval of the most recent reviewable push" (it is enforced even at zero required approvals, so after the bot pushes a fix its own approval can never cover its own push, and you cannot approve your own PR).
 
+On a public repository, GitHub blocks `pull_request_target` by default unless the repository's Actions event policy allows it. Both PR Review Trigger and Compliance Gate run on that event, so allow it under `Settings → Actions → Policies` (or at the organization level); without it, automatic reviews and the pending `compliance-check` status never start.
+
 With that ruleset in place you may tell the agent to merge a PR. It never merges on its own initiative, and under your order it still works the gate itself: its own approving review at the final head, the compliance status read, then the merge.
 
 ### 5. Say hello
@@ -206,7 +209,7 @@ Two systems with two different jobs:
 BOT_TRIGGERS = "mirrobot, mirrobot-agent"
 ```
 
-makes the agent answer to `@mirrobot` and `@mirrobot-agent` (a review is a request in natural language: "please review this"), and run compliance for `/mirrobot-check` and `/mirrobot-agent-check`. Renaming works the same way: set `BOT_TRIGGERS="acme"` and the bot answers to `@acme` and `/acme-check`, and the mirrobot words stop routing (setting the variable replaces the defaults). When the variable is unset, the names come from the bot's own identity, so an account-mode install answers to its account name.
+makes the agent answer to `@mirrobot` and `@mirrobot-agent` (a review is a request in natural language: "please review this"), and run compliance for `/mirrobot-check` and `/mirrobot-agent-check`. Renaming works the same way: set `BOT_TRIGGERS="acme"` and the bot answers to `@acme` and `/acme-check`, and the mirrobot words stop routing (setting the variable replaces the defaults). When the variable is unset, the names come from the bot's own identity: the `BOT_IDENTITIES` entries every dispatcher can read, plus the account login the agent workflows detect live; if nothing is set, the stock names apply.
 
 **Identity, who the agent *is*.** When the agent asks "did I write this review?" (loop guards, review attribution, footer verification), it compares against its logins: whatever you put in the `BOT_IDENTITIES` variable, plus (in account mode) the account name it detects live from its token. If neither exists, the stock names apply. "mirrobot" is the agent's *name*, not an identity: a user who happens to be named `mirrobot` is never treated as the agent itself. Bootstrap seeds both variables.
 
@@ -218,7 +221,7 @@ Details: [configuration](docs/configuration.md) · [renaming](docs/customization
 
 Full reference with worked examples lives in [docs/configuration.md](docs/configuration.md). Summary:
 
-**Secrets** (`Settings → … → Secrets`): the minimal set is `OPENCODE_CONFIG_JSON` (with a `model` field, or add `OPENCODE_MODEL`), plus one identity pair. Optional: `OPENCODE_API_KEY` (provider key when it's not inside your config), `CONTENT_PACKS_PRIVATE` + `CONTENT_PACK_TOKEN` (private content packs), `SESSION_ARTIFACT_PUBKEY` (encrypted session archives; `python decrypt_share_link.py setup` does everything), `SESSION_STATE_KEY` (lets runs resume the same archives; `openssl rand -hex 64`), `OPENSHARE_CONFIG_JSON` (live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare), the whole plugin config as one secret, template at `.github/plugins/openshare.ci.EXAMPLE.json`; see [configuration.md](docs/configuration.md#openshare_config_json-optional)), `MAGIC_CONTEXT_CONFIG_JSON` (optional Magic Context store config; arm it by adding `@cortexkit/opencode-magic-context@<version>` to the plugin list inside `OPENCODE_CONFIG_JSON`, remove that entry to disable; see [configuration.md](docs/configuration.md#magic_context_config_json-optional)).
+**Secrets** (`Settings → … → Secrets`): the minimal set is `OPENCODE_CONFIG_JSON` (with a `model` field, or add `OPENCODE_MODEL`), plus one identity pair. Optional: `OPENCODE_API_KEY` (provider key when it's not inside your config), `CONTENT_PACKS_PRIVATE` + `CONTENT_PACK_TOKEN` (private content packs), `SESSION_ARTIFACT_PUBKEY` (encrypted session archives; `python decrypt_share_link.py setup` generates the keypair and offers to set this secret), `SESSION_STATE_KEY` (lets runs resume the same archives; `openssl rand -hex 64`), `OPENSHARE_CONFIG_JSON` (live session sharing via [OpenShare](https://github.com/Mirrowel/OpenShare), the whole plugin config as one secret, template at `.github/plugins/openshare.ci.EXAMPLE.json`; see [configuration.md](docs/configuration.md#openshare_config_json-optional)), `MAGIC_CONTEXT_CONFIG_JSON` (optional Magic Context store config; arm it by adding `@cortexkit/opencode-magic-context@<version>` to the plugin list inside `OPENCODE_CONFIG_JSON`, remove that entry to disable; see [configuration.md](docs/configuration.md#magic_context_config_json-optional)).
 
 **Variables** (`Settings → … → Variables`):
 
@@ -236,7 +239,7 @@ Full reference with worked examples lives in [docs/configuration.md](docs/config
 | `CONTEXT_FILTER_PATTERNS_JSON` | baked AI-noise defaults | Regex patterns dropping matching posts; **replaces** the defaults |
 | `TRUSTED_AGENT_USERS` | *(empty)* | Extra friendly users beyond collaborators (collaborators already count) |
 | `ELEVATED_REVIEWS_COUNT` | `1` | How many of the agent's own newest reviews are *elevated* (unfiltered memory). Older ones still appear, filtered, in the history block |
-| `SESSION_STATE_KEEP_HISTORY` | *(unset)* | Keep superseded session archives until their 30-day expiry instead of pruning them after a successful resume |
+| `SESSION_STATE_KEEP_HISTORY` | *(unset)* | Keep superseded session archives until their 30-day expiry instead of pruning them after a successful archive upload |
 | `CONTENT_PACKS` | *(unset)* | Public content pack sources: skills, plugins, agents, commands, boot-time extensions and config fragments, see [docs](docs/configuration.md#content_packs) |
 | `OPENSHARE_PASSIVE` | `true` | `false` disables the passive session export, offline snapshot and encrypted archive |
 | `OPENSHARE_SNAPSHOT` | `auto` | Offline snapshot policy: `auto` (only when there is no live share), `always`, `never`; kept 7 days |
@@ -279,7 +282,7 @@ Enable (account mode only): add `notifications` scope to the PAT, set `FOREIGN_M
 | Workflow | Trigger | Runs from | What it does |
 |---|---|---|---|
 | **Agent Router** | comment, discussion comment, new discussion | default branch | Parses once; dispatches compliance for `/mirrobot-check` on a PR and Thread Turn for a genuine mention, one run per match (a compound comment can dispatch both) |
-| **Thread Turn** | issue opened; dispatch from the router, PR stub, and review-comment signal | default branch | One persistent session per thread: triage, first review, delta re-review, mention replies, fixes and merge orders |
+| **Thread Turn** | issue opened; dispatch from the router, PR stub, and review-comment signal or its bridge; manual dispatch | default branch | One persistent session per thread: triage, first review, delta re-review, mention replies, fixes and merge orders |
 | **PR Review Trigger** | PR opened, ready, reopened, pushed on an `Agent Monitored` PR, review requested from the bot | **PR's base branch** | Zero-secret, no-checkout stub: decides whether a review is wanted, posts the pending merge-blocker status on a non-draft PR, dispatches Thread Turn; a declined event dispatches nothing |
 | **Compliance Gate** | PR opened, ready, reopened, pushed | **PR's base branch** | Zero-secret, no-checkout second poster of the pending status on a non-draft PR; retries, then goes red rather than letting a transient error make a PR look mergeable |
 | **Inline Review Comment Router** | inline review comment created | **PR's merge commit** | Zero-secret, no-checkout signal: dispatches Thread Turn for a genuine mention; on a fork's read-only token it publishes the comment id for the bridge |
@@ -346,6 +349,7 @@ The full threat model, defense by defense, with the known residuals: [docs/secur
 │                                     # post/ holds the posting helpers
 └── workflows/                        # the 12 workflows above
 
+decrypt_share_link.py                 # operator session decryptor and run browser
 mrb3.py                               # MRB3 archive sealer staged into session runs
 minify_json_secret.py                 # JSON → single-line secret string
 ```

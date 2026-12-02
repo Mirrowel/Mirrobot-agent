@@ -7,7 +7,7 @@ from those runs. It is reference material, not a fixture: the sources under
 `.github/workflows/thread-turn.yml` are the truth. Current behavior below was
 checked against those files on 2026-12-02.
 
-The `turn-*.md` files are captures from those live runs, not generated fixtures.
+The `turn-*.md` files are captures generated from those live runs, not fixtures.
 They were not regenerated after the later context changes; see the stale-artifact
 note at the end.
 
@@ -37,21 +37,22 @@ stateless.
 ## Prompt sizes (words)
 
 Word counts measure the captured prompt text, not the snapshot notes added to
-the files.
+the files. All captures date from 2026-12-01 and are historical; see the
+stale-artifact note at the end.
 
 | Piece | Words | When |
 |---|---|---|
-| `standing-orders.md` | 6,070 | every turn; mostly identical, with the requester/trust/roster lines, label palette and identity substitutions filled per run |
+| `standing-orders.md` | 6,083 | every turn; mostly identical, with the requester/trust/roster lines, label palette and identity substitutions filled per run |
 | `turn-issue-first.md` | 928 | issue triage, first turn |
-| `turn-pr-first.md` | 1,133 | PR review, first turn (full thread) |
-| `turn-pr-delta.md` | 108 | a later PR turn (delta only) |
-| `turn-discussion-first.md` | 371 | discussion, first turn |
-| `review-pack.md` | 2,469 | assembled for PR turns; read when the agent takes on a review |
-| `review-memory-pr28.md` | 720 | assembled with the review pack; read when past feedback matters |
+| `turn-pr-first.md` | 1,122 | PR review, first turn (full thread) |
+| `turn-pr-delta.md` | 109 | a later PR turn (delta only) |
+| `turn-discussion-first.md` | 373 | discussion, first turn |
+| `review-pack.md` | 2,472 | assembled for PR turns; read when the agent takes on a review |
+| `review-memory-pr28.md` | 728 | assembled with the review pack; read when past feedback matters |
 
-Counts and contents are the 2026-12-01 capture. The live review pack and review
-memory are generated on every PR turn; a conversational turn reads them only
-when past feedback matters.
+Counts are the captured files' word counts with the snapshot notes excluded.
+The live review pack and review memory are generated on every PR turn; a
+conversational turn reads them only when past feedback matters.
 
 For comparison, the old lanes' fully assembled prompts measured: PR review
 6,464, bot-reply 5,109, guest 4,423, issue analysis about 4,600 words, with the
@@ -61,7 +62,7 @@ The static block is larger than the old bot-reply prompt because it now carries
 the generalist mission, the operating model and the installed skill catalog
 (descriptions; skill bodies load on demand). The
 turn itself is small, and later turns shrink to the delta: the five-turn PR
-above pays the full thread once, then 108 words per turn plus the delta, where
+above pays the full thread once, then 109 words per turn plus the delta, where
 the old lane paid a fresh 6.4k-word review prompt every time. The review pack is
 loaded only on review turns, so a conversational turn on the same thread never
 pays for it.
@@ -106,18 +107,18 @@ Your last turn: ... Full snapshot: /tmp/mirrobot-context/turn.md
 
 The prompt carries the requests block and the timeline block shown above. The
 full snapshot of the same turn, including the whole thread on a first turn, is
-at `/tmp/mirrobot-context/turn.md`. Current request lines also carry the
-author's GitHub association in parentheses; the excerpt above is the 2026-12-01
-capture. Diffs are never inlined: the review kit writes them under
-`/tmp/kit/<pr>/` and `meta.txt` states the review type, head and paths.
+at `/tmp/mirrobot-context/turn.md`. Current comment and discussion request
+lines carry the author's GitHub association in parentheses; the excerpt above
+is the 2026-12-01 capture. Diffs are never inlined: the review kit writes them
+under `/tmp/kit/<pr>/` and `meta.txt` states the review type, head and paths.
 
 ## State, keep folder, concurrency
 
 - One archive per thread, MRB3 sealed, 30 days. A successful upload that
-  continues the same session prunes the thread's superseded archives; a failed
-  upload or a fresh fallback prunes nothing. The archive carries the session
-  family, the Magic Context store when the plugin is loaded, the delta cursor
-  and the keep folder.
+  continues the same session prunes the thread's superseded archives (unless
+  `SESSION_STATE_KEEP_HISTORY=true`); a failed upload or a fresh fallback
+  prunes nothing. The archive carries the session family, the Magic Context
+  store when the plugin is loaded, the delta cursor and the keep folder.
 - `/tmp/mirrobot-keep/` is the only workspace path that survives a turn; the
   archive carries it (256 KB per file, 1 MB total, over-cap files dropped with
   a warning).
@@ -137,7 +138,7 @@ reflected.
 | Issue #27 mention | 46547709223 | restored session `ses_dd0f5263...`, cursor present, delta (4 items), reply, old archive pruned |
 | PR #28 opened (review) | 46548084656 | kit FIRST, checkout pinned to the reviewed head, review posted, footer verified at the head |
 | PR #28 push (sync) | 46548661736 | restored session, delta, FOLLOW-UP APPROVED, no ack, new SHA marker |
-| PR #28 inline mention #1 | 46549011954 | restored, in-thread reply; the review-footer verifier wrongly ran on a non-review turn |
+| PR #28 inline mention #1 | 46549011954 | restored, in-thread reply; run failed when the review-footer verifier wrongly ran on a non-review turn |
 | PR #28 inline mention #2 | 46550506924 | after the verifier fix: green, in-thread reply, same session |
 | PR #28 natural-language re-review | 46552212146 | the agent declined a duplicate review (head unchanged, already approved) and named the existing review |
 | Discussion #29 created | 46550896075 | fresh discussion session, reply in the discussion |
@@ -169,12 +170,23 @@ reflected.
 ## Stale generated artifacts
 
 `turn-issue-first.md`, `turn-pr-first.md`, `turn-pr-delta.md` and
-`turn-discussion-first.md` were captured from the 2026-12-01 runs. Their
-generator is the turn assembly in `thread-turn.yml`: `thread_context.py` builds
-the requests and timeline blocks, `assemble-prompt.sh --user thread-turn`
-renders the identity template, and the workflow concatenates them. Later
-commits changed the renderer without regenerating these captures, so the
-wording is historical. `turn-pr-delta.md` is the clearest example: the current
-workflow says `'Agent Monitored' is applied` and the current commit bullet says
-`new commit(s) by others`. Do not hand-edit the captures; re-run a turn and
-copy its prompt if a current sample is needed.
+`turn-discussion-first.md` were captured from live turns on 2026-12-01. They
+are the user prompt (`/tmp/mirrobot-context/prompt.md`), not fixtures.
+
+The generator is the prompt assembly in `.github/workflows/thread-turn.yml`:
+`thread_context.py` writes the requests and timeline blocks,
+`assemble-prompt.sh --user thread-turn` renders the `thread-identity` template,
+and the workflow writes the trigger line for the turn, then concatenates the
+parts and the keep-folder listing. A current sample needs a live turn; the
+assembly cannot be reproduced offline.
+
+The captures are stale. Later commits on 2026-12-01 and 2026-12-02 changed the
+renderer without regenerating them, so their wording is historical. Two
+examples:
+`turn-pr-delta.md` says `the Agent Monitored label applies` where the current
+workflow says `'Agent Monitored' is applied`, and its commit bullet says
+`new commit(s)` where the current `thread_context.py` says `new commit(s) by
+others`. The `standing-orders.md`, `review-pack.md`, `review-memory-pr28.md`
+and `review-kit-meta.txt` snapshots in this folder are from the same runs and
+carry the same caveat. Do not hand-edit the `turn-*.md` captures; capture the
+prompt from a live turn when a current sample is needed.

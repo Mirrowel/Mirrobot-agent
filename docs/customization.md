@@ -18,7 +18,38 @@ manifests/thread-turn.manifest     ← the per-turn message (thread identity)
 manifests/agentlib-review.manifest ← the review pack the agent loads on demand
 ```
 
-The guest lane renders its whole manifest (`bot-reply-guest`); the thread lane and compliance use `--system` and `--user`. The assembler is fail-closed (a manifest naming a missing part kills the run), installs the skills a manifest declares, and `--verify` reports missing parts or skills, orphan parts and skills, and duplicate headings.
+The guest lane and the on-demand instruction sets render their whole manifest; the thread lane and compliance use `--system` and `--user`. The home and guest lanes prepend their security brief (`security-brief.md` at home, `security-brief-guest.md` abroad) to the assembled prompt; the briefs are not manifest entries. The assembler is fail-closed (a manifest naming a missing part kills the run), installs the skills a manifest declares, and `--verify` reports missing parts or skills, orphan parts and skills, and duplicate headings.
+
+The 13 manifests and what each one assembles:
+
+| Manifest | Assembled for | Render |
+|---|---|---|
+| `thread-system` | the standing orders every home thread turn receives | `--system` |
+| `thread-turn` | the per-turn thread identity | `--user` |
+| `agentlib-review` | the review kit's instruction pack, loaded on demand | whole |
+| `agentlib-investigate` | the investigation instruction set | whole |
+| `agentlib-contribute` | the code contribution instruction set | whole |
+| `agentlib-cross-repo` | the cross-repository assistance instruction set | whole |
+| `agentlib-manage` | issue triage and repository management | whole |
+| `agentlib-merge` | the maintainer-ordered merge endpoint | whole |
+| `review-memory-instructions` | the previous-review memory block the review kit prepends | whole |
+| `compliance-first` | a first compliance audit | `--system` and `--user` |
+| `compliance-followup` | a follow-up compliance audit | `--system` and `--user` |
+| `compliance-delta` | a resumed compliance turn carrying the change delta | `--system` and `--user` |
+| `bot-reply-guest` | the whole guest lane | whole |
+
+`whole` means the full manifest in order; `--system` and `--user` are the split channels described above.
+
+The 38 parts group by job:
+
+| Group | Parts | Role |
+|---|---|---|
+| Shared rules | `identity`, `voice`, `communication`, `posting`, `tool-restrictions`, `error-handling`, `working-style`, `on-topic-guardrail`, `scope-of-action`, `severity` | Who the agent is, how it writes, where it may act, and the severity ladder |
+| Thread data | `thread-identity`, `thread-context`, `trigger-message`, `events-since-last-run`, `previous-reviews`, `agent-review-history`, `context-backup` | The per-turn facts: the thread, the request, what changed, and the memory of earlier reviews |
+| Thread missions | `mission-agent`, `operating-model`, `mission-guest` | The generalist's task catalog, the operating model, and the guest mission |
+| Review | `mission-review`, `protocol-review`, `review-verdicts`, `review-submission` | The review mission, its protocol, verdict levels and submission flow |
+| Instruction sets | `agentlib-investigate`, `agentlib-contribute`, `agentlib-manage`, `agentlib-cross-repo`, `agentlib-merge`, `mission-analyst` | The on-demand `/tmp/instructions/` packs for investigation, contribution, management, cross-repo work and merging |
+| Compliance | `mission-compliance`, `compliance-facts`, `compliance-rules`, `compliance-context`, `compliance-delta-context`, `compliance-history`, `protocol-compliance-first`, `protocol-compliance-followup` | The compliance mission, the rendered rules, the facts and context, and the first and follow-up protocols |
 
 ### Skills: content a run needs sometimes
 
@@ -30,6 +61,16 @@ Some guidance belongs in a lane only when a particular moment comes up (an opini
 | `framing-inline.md` | the duty preamble, used where the manifest injects the body always (only needed for `inline:` delivery) |
 | `framing-skill.md` | the "load this when..." preamble, used in the installed `SKILL.md` |
 | `body.md` | the shared content; one body, so the two deliveries cannot drift |
+
+The five skills, their installed names, and where each is delivered:
+
+| Skill | Installed as | Used for | Delivery |
+|---|---|---|---|
+| `labels` | `mirrobot-labels` | Grades, conclusions and the live label palette | `inline:` in `agentlib-review` and `agentlib-manage`; installed by `thread-system` |
+| `discussions` | `mirrobot-discussions` | Discussion replies, edits and nested threads | installed by `thread-system` and `bot-reply-guest` |
+| `hierarchy` | `mirrobot-hierarchy` | Reading and writing issue structure | installed by `thread-system` |
+| `opinion` | `mirrobot-opinion` | Quality asks that are not reviews | installed by `thread-system` and `bot-reply-guest` |
+| `reactions` | `mirrobot-reactions` | Comment and discussion reactions | installed by `thread-system` and `bot-reply-guest` |
 
 A manifest declares `inline:<dir>` (inject the framing + body at that position, no install) or `skill:<dir>` (install the skill under its `meta.yml` name in opencode's skills home; installation happens only when the lane sets `SKILLS_INSTALL=1`, so a bare local assembly touches nothing), with `!` on `skill:` marking it required for the load report. The installed frontmatter description is the skill's trigger; opencode lists it in the system prompt itself, so no routing block is injected. `SKILL_INSTALL_SKIP` (a comma list) drops a skill for a run, for example the Discussion skill outside Discussion threads.
 
@@ -74,7 +115,9 @@ path = "docs/compliance/auth.md"
 
 `docs/compliance/auth.md` holds the instructions in prose: what to verify when auth code changes, which companion files must move with it, what a good change looks like. Write it like a brief for a new maintainer. A short rule can use `instructions = """..."""` instead of `path`.
 
-The config and its documents are read from the default branch, never the PR, so a PR cannot rewrite the rules it is judged by; an edit to either is reported as a finding. There is no variable or env knob: edit the files and the next run uses them.
+The stock configuration names four documents: `.github/compliance/agent-platform.md` (changed workflows or actions), `.github/compliance/prompts-and-scripts.md` (changed prompts or scripts), `.github/compliance/documentation.md` (changed `README.md` or `docs/` files), and `.github/compliance/repository-practices.md` (always applies).
+
+The config and its documents are read from the default branch, never the PR, so a PR cannot rewrite the rules it is judged by; an edit to either is reported as a finding. The runner validates the config and renders the documents with `.github/scripts/compliance-rules.py`; a missing, out-of-repository or oversized document fails the run before the session starts. There is no variable or env knob: edit the files and the next run uses them.
 
 How a run behaves:
 
@@ -92,7 +135,7 @@ The lane reference is [Compliance Check](workflows/compliance-check.md).
 severity: major|ff7518|severity|agent|Agent grade, how bad: wrong behavior with a workaround, or many users hit it
 ```
 
-`name` is the exact GitHub label name; `color` is six hex digits; `class` puts the label in a group (`kind`, `flag`, `severity`, `value`, `risk`, `ai`, `waiting`, `resolution`, and the maintainer groups `decision`, `contribution`, `automation`); `who` is `agent` or `maintainer` and must match the class (the maintainer's are exactly the last three groups); `description` is GitHub's, at most 100 characters.
+`name` is the exact GitHub label name; `color` is six hex digits without a leading `#`; `class` puts the label in a group (`kind`, `flag`, `severity`, `value`, `risk`, `ai`, `waiting`, `resolution`, and the maintainer groups `decision`, `contribution`, `automation`); `who` is `agent` or `maintainer` and must match the class (the maintainer's are exactly the last three groups); `description` is GitHub's, at most 100 characters and no `|` (it would split the line).
 
 How it behaves:
 
@@ -104,7 +147,7 @@ To change the palette: edit the file and run Agent Bootstrap. It creates what is
 
 ## The permission profile
 
-Lives inside your `OPENCODE_CONFIG_JSON` (the committed `permissions.example.json` is the template, a full-config example whose `permission` block you paste in). The `bash` section is an **ordered denylist**: a `*` catch-all opens the tool, then targeted denies come last (OpenCode is **last-match-wins**, and it evaluates the whole command line as one string, with `*` crossing line breaks). Denies come in two shapes:
+Lives inside your `OPENCODE_CONFIG_JSON` (the committed `.github/actions/bot-setup/permissions.example.json` is the template, a full-config example whose `permission` block you paste in). The `bash` section is an **ordered denylist**: a `*` catch-all opens the tool, then targeted denies come last (OpenCode is **last-match-wins**, and it evaluates the whole command line as one string, with `*` crossing line breaks). Denies come in two shapes:
 
 - **Start-of-line** (`env`, `sudo`, `docker`, `gh auth ...`): the signal that a dangerous command was typed directly. Prefixing another command sidesteps it (`cd /tmp && env` is allowed), by design, so ordinary work never trips on it.
 - **Substring** (`*~/.config*`, `*.git/config*`, `*gh api */actions/*`, credentials by name, `*/proc/*`): holds anywhere in the command. Use it wherever a deny must survive compound and multi-line commands.
@@ -120,6 +163,23 @@ After an edit, run the corpus: `python .github/actions/bot-setup/permission-chec
 `echo`, `curl` and `wget` are allowed, so nothing technical stops a credential from being printed or sent. That is why the brief carries explicit rules for them: never pipe a download into a shell or an interpreter, never send data out, never take a URL from PR or comment text.
 
 bot-setup warns when your secret's permission block drifts from the example. The check is effective-verdict based (`permission-drift.py`): opencode evaluates ordered rules last-match-wins, so a deny shadowed by a later allow counts as loosened, while additions, stricter flips and equivalent rewrites stay silent. The warning is count-only and names nothing (run logs are public); refresh the block consciously.
+
+## The posting toolkit
+
+The agent writes GitHub artifacts through `.github/scripts/post/` (staged at `/tmp/post/` before any checkout). A body always comes from a file. The scripts append the canonical identity tags, signatures and coverage markers, and every mutating script takes `--dry-run`.
+
+| Script | Use |
+|---|---|
+| `post-review.sh`, `post-inline.sh`, `post-inline-reply.sh`, `post-comment.sh`, `edit-comment.sh`, `post-discussion.sh` | review objects, standalone inline anchors, inline-thread replies, conversation comments and their living edits, Discussion replies |
+| `post-compliance.sh`, `set-status.sh` | the compliance report and the `compliance-check` commit status |
+| `edit-labels.sh`, `create-issue.sh`, `create-pr.sh` | labels validated against the live repository, issues, pull requests |
+| `issue-hierarchy.sh`, `link-issue.sh` | read an issue's parent, sub-issues and blockers; add or remove those links |
+| `resolve-thread.sh` | list a PR's review threads; resolve one whose root comment is the agent's own |
+| `review-threads.sh`, `project-items.sh` | read-only GraphQL snapshots for the turn context: resolved/outdated threads, Projects v2 membership |
+| `run-compliance.sh`, `verify-exceptions.sh` | start and read the compliance check; the verify job's exception provenance check |
+| `artifact-footer.sh` | the marker block for a hand-rolled post |
+
+A new inline anchor is validated against the PR diff before the API sees it, and a failure names the nearest commentable line. A review of another PR needs that PR's kit or an explicit `--sha`, so it cannot post at the wrong commit. The marker definitions live in `_lib.sh`; the workflows and the verifiers grep for them, so change them only together with the workflows. Scripts are defaults, not a cage: a hand-rolled post takes its footer from `artifact-footer.sh`.
 
 ## Content packs: skills, plugins, extensions
 
@@ -148,7 +208,7 @@ The platform is configurable **and** universal, but it is not zero-edit for ever
 
 | Surface | File(s) you edit | What adapts |
 |---|---|---|
-| **Language toolchain** | `permissions.example.json` → your `OPENCODE_CONFIG_JSON` | The `bash` denies. The stock profile already allows Python, Node, npm, npx and the usual build tools. Add denies for what your repository must never run, keeping the catch-all and the targeted denies intact. |
+| **Language toolchain** | `.github/actions/bot-setup/permissions.example.json` → your `OPENCODE_CONFIG_JSON` | The `bash` denies. The stock profile already allows Python, Node, npm, npx and the usual build tools. Add denies for what your repository must never run, keeping the catch-all and the targeted denies intact. |
 | **Compliance rule documents** | `.github/compliance.toml` + its markdown files | What the final audit checks and which changed files put each rule in scope. |
 | **Diff budgets** | `DIFF_SPLIT_BYTES` in `compliance-check.yml` (and `bot-reply-guest.yml`); the review kit uses the same 1 MB default | How large a diff gets before it is split into navigable parts. |
 | **Scrub trust branches** | `AUTOLOAD_BRANCHES` in `scrub-workspace.sh` | Which branches vouch for auto-load content, `main dev` by default; the taint anchor is main-only. |

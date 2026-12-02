@@ -2,18 +2,19 @@
 
 The end-of-life merge audit. Where the reviewer asks "is this code right?", compliance asks "is this PR *ready*, consistent, documented, following the house rules?" It runs on request at merge time, re-runs as an incremental follow-up, and its status is the merge gate.
 
-**Triggers:** `workflow_dispatch` only; the router dispatches it for the stock `/mirrobot-check` or `/mirrobot_check` comment on a PR, and a thread session can start it with `post/run-compliance.sh`.
+**Triggers:** `workflow_dispatch` only; the router dispatches it for the stock `/mirrobot-check` or `/mirrobot_check` comment on a PR, and a thread session can start it with `post/run-compliance.sh`. From a session, `status <pr>` prints the current `compliance-check` state, description and report link; `wait <pr> [--max-seconds N]` blocks until it leaves `pending` (default 100 seconds, cap 110, one tool call); `start <pr> --request <file>` dispatches with an exception argument of up to 65535 bytes, and `--dry-run` prints the command. All verbs accept `--repo OWNER/REPO`. Every dispatch pins the default branch, never a branch copy of the workflow; a dispatch needs Actions write, and a failure says whether the token, branch or request input is at fault.
+A manual dispatch from the Actions tab requires `pr_number`; `commentId` is optional (the router sets it for a routed comment, which drives the reaction lifecycle) and `request` carries the same exception argument as `start`.
 **Executes from:** the default branch, always.
 **Permissions:** the agent job uses `contents: read`, `pull-requests: write`, `issues: write`, `statuses: write`, `actions: write` (cache reservation); the separate verify job uses `contents: read`, `issues: write`, `statuses: write`, `pull-requests: read`. The agent owns the final `compliance-check` status; the stub and gate post the pending marker.
 
 ## What it checks
 
-The agent audits the PR against the repository's **rule documents**. `.github/compliance.toml` lists them: each entry names a markdown file anywhere in the repository (or carries a short inline `instructions` block), an optional `apply_to` glob list, and a group name. A document without a scope always applies; a document whose scope matches a changed file applies. The prose lives in the documents (`.github/compliance/*.md` here), not in the workflow. The stock documents cover:
+The agent audits the PR against the repository's **rule documents**. `.github/compliance.toml` lists them: each entry names a markdown file anywhere in the repository (or carries a short inline `instructions` block), an optional `apply_to` glob list, and a group name. A document without a scope always applies; a document whose scope matches a changed file applies. The prose lives in the documents (`.github/compliance/*.md` here), not in the workflow. The runner validates the config and renders those documents with `.github/scripts/compliance-rules.py`; a missing, out-of-repository or oversized document fails the run. The stock documents cover:
 
-- **Agent platform**: workflows and actions keep their scripts, steps, inputs and artifacts consistent.
-- **Prompts and scripts**: every part, manifest, skill and script reference resolves, and the batteries stay truthful.
-- **Documentation**: README and `docs/` reflect setup, secrets and behavior changes.
-- **Repository practices** (always applies): PR coherence, no debug leftovers, docstrings/comments, dependency discipline, tests, existing conventions.
+- **Agent platform** (`.github/compliance/agent-platform.md`, when `.github/workflows/*.yml` or `.github/actions/**/*.yml` changes): workflows and actions keep their scripts, steps, inputs and artifacts consistent.
+- **Prompts and scripts** (`.github/compliance/prompts-and-scripts.md`, when `.github/prompts/**` or `.github/scripts/**` changes): every part, manifest, skill and script reference resolves, and the batteries stay truthful.
+- **Documentation** (`.github/compliance/documentation.md`, when `README.md` or `docs/**/*.md` changes): README and `docs/` reflect setup, secrets and behavior changes.
+- **Repository practices** (`.github/compliance/repository-practices.md`, always applies): PR coherence, no debug leftovers, docstrings/comments, dependency discipline, tests, existing conventions.
 
 A deployed repo adds its own documents (e.g. "when `src/auth/**` changes, verify the auth docs and env-var table"). Authoring guide: [customization.md](../customization.md#the-compliance-rule-documents).
 
@@ -43,7 +44,7 @@ The delta comes from the same engine as the thread lane (`thread_context.py --la
 
 Magic Context is automatic: list `@cortexkit/opencode-magic-context@<version>` in the opencode config plugin array and Bot Setup stages the config secret and the runner store path; remove the plugin to return to native. With it armed, the context store travels in the same sealed archive, a fresh store starts the first turn, and an unusable carried store strips the Magic Context marker rows and continues with native compaction. The store is never imported into the operator page; the family export remains the readable record.
 
-The prompt is split. The **system channel** (security brief plus the rule parts, assembled with `--system`) is written to `/tmp/mirrobot/standing-orders.md`; Bot Setup points opencode `instructions` at that path, and the lane fills the file after setup and before the run. opencode reads it on every request, so the rules survive native compaction even when the conversation itself is summarized. The **user channel** (`--user`) carries this turn's data: the trigger message, thread context, labels and previous report, plus the PR body and changed files when they are part of the turn (the delta prompt omits unchanged ones and points at the backup). The full stateless turn text is written to `/tmp/mirrobot-context/turn.md` as a context backup the agent reads only if it thinks it lost something. The thread facts (repo, PR, head, base, run type) stay in the system channel; the PR title and author ride the turn data.
+The prompt is split. The **system channel** (security brief plus the rule parts, assembled with `--system`) is written to `/tmp/mirrobot/standing-orders.md`; Bot Setup points opencode `instructions` at that path, and the lane fills the file after setup and before the run. opencode reads it on every request, so the rules survive native compaction even when the conversation itself is summarized. The **user channel** (`--user`) carries this turn's data: the trigger message, thread context, labels and previous report, plus the PR body and changed files when they are part of the turn (the delta prompt omits unchanged ones and points at the backup). The full stateless turn text is written to `/tmp/mirrobot-context/turn.md` as a context backup the agent reads only if it thinks it lost something. The discussion blocks are split into per-variable files by `context-env-split.sh`, so the large context never enters the job environment or a later step's log. The thread facts (repo, PR, head, base, run type) stay in the system channel; the PR title and author ride the turn data.
 
 ## First vs follow-up
 
@@ -55,7 +56,7 @@ An exception is a maintainer's decision, never the auditor's. The contributing s
 
 ## Knobs
 
-`.github/compliance.toml` and its documents (the audit standard), `AGENT_MODELS_JSON["compliance-check"]`, the shared env-block knobs (identity, noise filters), and `SESSION_STATE_KEY` (the workflow envelope for resume; absent means every run starts fresh). The status labels and the severity-to-verdict mapping (any critical finding → BLOCKED, any major → WARNINGS, otherwise COMPLIANT) are prompt-level; see the `mission-compliance` parts.
+`.github/compliance.toml` and its documents (the audit standard), `AGENT_MODELS_JSON["compliance-check"]`, the shared env-block knobs (identity, noise filters), and `SESSION_STATE_KEY` (the workflow envelope for resume; absent means every run starts fresh). The workflow's own `env:` block also carries `ENABLE_REVIEWER_MENTIONS` (default `'false'`): when `'true'`, a run prepends `@` mentions of the PR's currently requested reviewers (minus the author) to the tagged report after posting it. The edit changes no verdict and no status. The status labels and the severity-to-verdict mapping (any critical finding → BLOCKED, any major → WARNINGS, otherwise COMPLIANT) are prompt-level; see the `mission-compliance` parts.
 
 ## When it goes red
 

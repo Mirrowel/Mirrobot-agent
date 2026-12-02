@@ -22,15 +22,15 @@ Optional companions:
 
 | Also copy | Enables |
 |---|---|
-| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally. Its run browser lists thread/compliance/guest runs grouped by thread and shows the live share first (from the run's annotation, no download), then the raw session family and the stored snapshot page opened straight from disk (`file://`). Paste decrypts on one Enter. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Public repos need no token; private ones take one in settings. Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. |
+| `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally. Its run browser lists thread/compliance/guest runs newest first, with the thread label shown when it changes, and shows the live share first (from the run's annotation, no download), then the raw session family and the stored snapshot page opened straight from disk (`file://`). Paste decrypts on one Enter. It opens MRB3 archives and the older MRB1 link form. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt), and cached sessions are pruned after 30 days by default. Listing runs and reading a live link need no token on a public repo; artifact downloads and private repos need one (Checks: read). Its `setup` mode generates the keypair and offers to set the `SESSION_ARTIFACT_PUBKEY` secret. Local settings live in `~/.config/mirrobot/config.json`. |
 | `tools/mention-worker/` | Cross-repo guest mode, the agent answering mentions in repos it's not installed in |
-| `minify_json_secret.py` | Minifying the `OPENCODE_CONFIG_JSON` secret to one line (RFC 8259-strict, with the 48 KB GitHub secret limit checked) |
+| `minify_json_secret.py` | Minifying the `OPENCODE_CONFIG_JSON` secret to one line (RFC 8259-strict; warns above GitHub's 48 KB secret limit) |
 
 > Forking the whole repository works too, but don't carry this repo's docs and plans into yours; you only need the paths above.
 
 ## Step 0b, optional: live session sharing (OpenShare)
 
-By default, with the `SESSION_ARTIFACT_PUBKEY` secret set, every agent run seals an encrypted session archive (`python decrypt_share_link.py setup` creates the keypair and sets the secret); run resume also uses `SESSION_STATE_KEY`, which you mint once with `openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>`. By default (`OPENSHARE_SNAPSHOT=auto`), a stored offline snapshot is kept only when a run has no live share. To also watch sessions **live** while they run, on your own infrastructure:
+By default, with the `SESSION_ARTIFACT_PUBKEY` secret set, every agent run seals an encrypted session archive (`python decrypt_share_link.py setup` creates the keypair and offers to set the secret); run resume also uses `SESSION_STATE_KEY`, which you mint once with `openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>`. By default (`OPENSHARE_SNAPSHOT=auto`), a stored offline snapshot is kept only when a run has no live share. To also watch sessions **live** while they run, on your own infrastructure:
 
 1. Deploy an [OpenShare](https://github.com/Mirrowel/OpenShare) worker (its repo has the deploy guide).
 2. Create your user + a scoped CI token on the worker (reaches only its own shares): with your full token, `POST /api/token {"kind":"scoped"}`.
@@ -66,6 +66,9 @@ If you rename anything, read [customization.md](customization.md#renaming-the-ag
 | `ACCOUNT_GH_TOKEN` *or* `BOT_APP_ID` + `BOT_PRIVATE_KEY` | The identity pair you picked in step 1 |
 
 ```bash
+# minify the template (or your own config) to one byte-exact line first:
+python minify_json_secret.py .github/actions/bot-setup/permissions.example.json -o config.min.json
+
 gh secret set OPENCODE_MODEL       -R <owner>/<repo> --body "anthropic/claude-sonnet-4"   # only if the config has no "model"
 gh secret set OPENCODE_CONFIG_JSON -R <owner>/<repo> < config.min.json   # bash/macOS/Linux
 gh secret set ACCOUNT_GH_TOKEN     -R <owner>/<repo>   # paste when prompted

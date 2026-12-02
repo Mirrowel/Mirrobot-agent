@@ -24,10 +24,18 @@ audit itself.
 | @mention in an issue/PR comment | `agent-router.yml` | `threadType=issue|pr`, `reason=mention`, `commentId` |
 | @mention in a discussion (comment or new body) | `agent-router.yml` | `threadType=discussion[-new]`, `reason=mention|discussion_new` |
 | @mention in an inline review comment | `review-comment-trigger.yml` (+ `review-comment-bridge.yml` for forks) | `threadType=review-comment`, `reason=review_comment`, `commentId` |
+| Manual dispatch (recovery) | `thread-turn.yml` | `threadType`, `threadNumber`, `reason`; `commentId`, `commentNode`, `event` and `actor` as the turn needs |
+
+A manual dispatch is the recovery path when a signal cannot fire (a conflicted
+PR's inline mention, for example); runtime validation rejects a reason/type
+mismatch.
 
 Draft PRs are reviewed only when the `REVIEW_DRAFT_PRS` repository variable is
 `true`; the default is non-draft only. Pushes are re-reviewed only on PRs
-carrying the `Agent Monitored` label.
+carrying the `Agent Monitored` label. A review request naming any other
+reviewer is a no-op; the stub acts only when the requested login is one of
+the agent's identities. The stub holds no bot token, so that check reads
+`BOT_IDENTITIES` only; Bootstrap seeds the account login there.
 
 The PR lifecycle stub and the compliance gate ride `pull_request_target`, so
 they execute from the PR's base branch. That trigger is reserved for
@@ -38,6 +46,11 @@ commit. A PR with merge conflicts has no merge commit, so an inline mention
 there does not fire the signal until the branch is mergeable again; it is
 handled once the conflict is resolved (or by a manual thread-turn dispatch).
 The fork path is the `workflow_run` bridge on the default branch.
+
+The stub also owns the pending `compliance-check` status: it posts one on every
+non-draft PR event, and on a push its description says the new commits reset
+the previous audit. A declined review leaves that marker in place, so the
+required check never silently disappears.
 
 ## What the agent receives
 
@@ -79,18 +92,47 @@ The full snapshot of the thread is written to
 PR threads the review kit lives at `/tmp/kit/<number>/` (`meta.txt` states the
 review type, the head, last reviewed SHA, and the diff paths).
 
+## On-demand files and verification
+
+Task instructions do not ride the turn prompt. Trusted instruction packs
+(investigate, contribute, manage, cross-repo, merge) are staged under
+`/tmp/instructions/`, the posting toolkit under `/tmp/post/`, and the review
+kit under `/tmp/kit/<number>/`; the standing orders' task catalog says which
+one a job loads. They are trusted tooling from the repository; the thread's
+content is data.
+
+PR turns also carry their own checks:
+
+- Every PR turn first deletes the agent's own stale PENDING reviews; a
+  crashed run's leftover otherwise makes every later submission fail with a
+  422.
+- After a review turn, the posted review is checked for the identity tag, the
+  AI signature and the `last_reviewed_sha` marker. A missing or impossible
+  marker is repaired; a marker naming a different real commit is preserved.
+- A follow-up review diffs from the newest reviewed marker that is an
+  ancestor of the head. When a force-push strands every marker, the kit keeps
+  FOLLOW-UP awareness, supplies the full diff and adds a rebase note instead
+  of calling it a first review.
+
 ## State and the keep folder
 
-One archive per thread: `state-thread-<pr-N|issue-N|disc-N>-...enc`, MRB3
+One archive per thread: `state-thread-<pr-N|issue-N|disc-N>-<runid>-<attempt>.enc`, MRB3
 sealed for the operator (and for the workflow when `SESSION_STATE_KEY` is
-set), kept 30 days. An upload that
+set), kept 30 days. Without `SESSION_STATE_KEY` the archive has no workflow
+envelope, so every turn starts fresh. An upload that
 continues the same session prunes the thread's superseded archives
 (`SESSION_STATE_KEEP_HISTORY=true` opts out); a failed upload or a fresh
-fallback prunes nothing. The archive carries: the family session export, the
+fallback prunes nothing. The archive carries the family session export, the
 Magic Context store when the plugin is loaded, the delta cursor, and
-`/tmp/mirrobot-keep/` (small files only, capped, no credentials). The next
-turn restores them; a missing, expired or unusable archive runs a full-context
-turn, and when state existed but could not be used, the summary says why. The
+`/tmp/mirrobot-keep/` (regular files only, 256 KB per file and 1 MB total, no
+credentials) for small working artifacts such as a repro script or notes. The
+Magic Context store is archived as a consistent SQLite copy
+and skipped above 50 MB, with the reason recorded. The next turn tries the
+newest unexpired archives for this lane
+and thread (up to three), opens the first usable workflow envelope, imports
+the root session and its subagents, and restores the rest; a missing,
+expired, corrupt or mismatched archive runs a full-context turn, and when
+state existed but could not be used, the summary says why. The
 run list shows which turn it was (`Thread turn · pr #32 · mention`), and the
 run summary is one digest: thread, trigger, session state, token/cost totals
 (session so far and this turn), live-share state, archive and snapshot names,
@@ -135,7 +177,9 @@ Every entry path lands in one group per thread (`thread-pr-25`,
 `thread-issue-8`, `thread-disc-14`) with `cancel-in-progress: false`. Triggers
 queue and run one after another. The next turn's timeline covers everything
 that happened, and the requests section lists the summons that queued behind
-it (up to the request cap), with each comment id and text. A summon that a
+it (up to the `requests` cap in
+[`CONTEXT_LIMITS_JSON`](../configuration.md#context_limits_json)), with each
+comment id and text. A summon that a
 completed turn already listed is a no-op when its own dispatch arrives later
 (an edited summon is not a duplicate); the run ends with a notice instead of a
 second answer. Compliance keeps its own group and session.

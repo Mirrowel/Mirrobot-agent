@@ -1,9 +1,9 @@
-> **Snapshot, not the live prompt.** These are the standing orders as rendered
-> for the issue #27 live test on 2026-12-01. Current source:
+> **Historical snapshot (2026-12-01), not the live prompt.** These are the
+> standing orders as rendered for the issue #27 live test. Current source:
 > `.github/prompts/security-brief.md` plus the parts in
 > `.github/prompts/manifests/thread-system.manifest`. The blank roster and trust
 > blocks are the capture's unfilled placeholders; the live render fills them per
-> turn.
+> turn. The captured text keeps its original punctuation.
 
 # [SECURITY BRIEF: READ FIRST, APPLIES TO EVERYTHING BELOW]
 

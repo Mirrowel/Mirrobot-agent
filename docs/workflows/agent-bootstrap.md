@@ -23,6 +23,8 @@ Seeds eleven **variables** with their safe defaults or prefilled templates:
 | `OPENSHARE_PASSIVE` | `true` |
 | `OPEN_TRIGGERING` | `true` |
 
+The seeded `AGENT_MODELS_JSON` template spells the guest key `bot-reply-guest`, but the guest lane reads `bot-reply`; put a guest override under `bot-reply`.
+
 `OPENSHARE_BUNDLE_URL`, `GUEST_REPO_RULES` and `CONTENT_PACKS` are deliberately NOT seeded (absence is their documented default); the run summary's manual commands show how to set them. The optional `REVIEW_DRAFT_PRS`, `OPENSHARE_SNAPSHOT` and `SESSION_STATE_KEEP_HISTORY` are also left absent, with their documented defaults.
 
 Then it seeds the **label palette** from one file, `.github/labels.txt` on the default branch, read through the API (create-if-missing, same never-overwrite contract). A live label whose color or description differs from the file is named in a notice and left alone: the file is the source, the repository is never rewritten. No file means labeling is off.
