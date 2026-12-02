@@ -91,20 +91,18 @@ sdk_section() {
   check "sdk cache: install, restore, extensions, wait, save in that order" yes "$(awk '/^    - name: /{n=$0} /Restore the plugin SDK/{r=NR} /Wait for the opencode install/{i=NR} /Wait for pack extensions/{w=NR} /Keep the plugin SDK/{s=NR} /^    - name: Start pack extensions/{x=NR} END{print (i<r && r<x && x<w && w<s) ? "yes" : "no"}' "$ACTION")"
   # Config-plugin packages (Magic Context) are the big install (up to 100 s
   # on a fresh runner); they are cached by the final plugin spec list.
-  local plugin_restore plugin_save npm_step
+  local plugin_restore plugin_save
   plugin_restore="$(sdk_step 'Restore the plugin packages')"
   plugin_save="$(sdk_step 'Keep the config plugin packages')"
-  npm_step="$(sdk_step 'Restore the npm cache')"
   check "plugin cache: restore and save steps present" "2" "$([ -n "$plugin_restore" ] && [ -n "$plugin_save" ] && echo 2 || echo 0)"
   check "plugin cache: exactly the packages tree" "$expected_plugin" "$(printf '%s\n' "$plugin_restore" | grep -E '^ +path:' | sed 's/^ *path: *//' | tr -d '\r' | xargs)"
   check "plugin cache: no config, auth, binary or state in either step" no "$(printf '%s\n%s\n' "$plugin_restore" "$plugin_save" | grep -Eq 'opencode\.json|auth\.json|\.opencode/bin|mc-store|sessions' && echo yes || echo no)"
   check "plugin cache: key carries the final plugin spec hash" yes "$(printf '%s\n' "$plugin_restore" | grep -q 'steps.cache_keys.outputs.plugins' && echo yes || echo no)"
   check "plugin cache: save runs only when nothing was restored" yes "$(printf '%s\n' "$plugin_save" | grep -Eq "cache-hit != 'true'" && echo yes || echo no)"
   check "plugin cache: save uses the restore key" yes "$(printf '%s\n' "$plugin_save" | grep -q 'steps.plugin_cache.outputs.cache-primary-key' && echo yes || echo no)"
-  check "npm cache: restored before the extension starts" yes "$(printf '%s\n' "$npm_step" | grep -q '~/.npm' && awk '/Restore the npm cache/{r=NR} /^    - name: Start pack extensions/{x=NR} END{print (r && x && r<x) ? "yes" : "no"}' "$ACTION")"
-  check "npm cache: key tracks the resolved agent-browser version" yes "$(printf '%s\n' "$npm_step" | grep -q 'steps.ab_version.outputs.version' && echo yes || echo no)"
   check "report: exactly one opencode call" "1" "$(grep -c '\[binary, "debug", "skill"' "$PACKS")"
   check "report: the boot runs beside the extensions, not after them" yes "$(grep -q 'pool.submit(opencode_report' "$PACKS" && echo yes || echo no)"
+  check "report: the boot is skipped when both caches hit" yes "$(grep -q 'skip_boot = ' "$PACKS" && grep -q 'PLUGIN_CACHE_HIT' "$PACKS" && echo yes || echo no)"
   check "report: that call ignores workspace config" yes "$(awk '/\[binary, "debug", "skill"/{f=1} f{print} f&&/timeout=/{f=0}' "$PACKS" | grep -q 'env=env' && grep -q 'OPENCODE_DISABLE_PROJECT_CONFIG="1"' "$PACKS" && echo yes || echo no)"
   check "report: the listing goes to an unlinked file, never a pipe" yes "$(awk '/\[binary, "debug", "skill"/{f=1} f{print} f&&/timeout=/{f=0}' "$PACKS" | grep -q 'stdout=buffer' && echo yes || echo no)"
   # The installer makes `opencode` reachable only by appending to $GITHUB_PATH,
@@ -114,7 +112,6 @@ sdk_section() {
   check "opencode: the wait step exports the install directory to GITHUB_PATH" yes "$(sdk_step 'Wait for the opencode install' | grep -q 'GITHUB_PATH' && echo yes || echo no)"
   check "opencode: the background installer cannot write GITHUB_PATH late"     yes "$(sdk_step 'Start the opencode install in the background' | grep -q 'GITHUB_PATH=/dev/null' && echo yes || echo no)"
   check "report: finds opencode without PATH"                                  yes "$(grep -q '\.opencode" / "bin" / "opencode"' "$PACKS" && echo yes || echo no)"
-  check "report: the boot is skipped only when opencode is absent" yes "$(grep -q 'if binary else None' "$PACKS" && echo yes || echo no)"
   check "packs: skill fetch starts beside the installer, extensions after the restore" yes "$(awk '/name: Fetch content packs/{f=NR} /name: Start the upstream skill fetch/{s=NR} /name: Restore the plugin SDK/{r=NR} /^    - name: Start pack extensions/{x=NR} /name: Wait for pack extensions and report/{w=NR} END{print (f && s && r && x && w && f < s && s < r && r < x && x < w) ? "yes" : "no"}' "$ACTION")"
 }
 
@@ -3914,7 +3911,7 @@ run_summary_section() {
  "live":{"status":"completed","gated":true},
  "tokens":{"input":48934,"output":1673,"reasoning":412,"cache_read":382720,"cache_write":0,"cost":0.0123},
  "turn_tokens":{"input":2100,"output":300,"reasoning":50,"cache_read":18000,"cache_write":0,"cost":0.001},
- "skills":{"loaded":["mirrobot-labels"],"required":["mirrobot-labels"]},
+ "skills":{"loaded":["mirrobot-labels"],"required":["mirrobot-labels"],"installed":17},
  "mc":{"present":false,"reason":"not installed"},
  "keep":{"files":2,"bytes":4096},"warnings":["keep folder: dropped caps"]}
 JSON
@@ -3930,6 +3927,8 @@ JSON
     "$(printf '%s' "$out" | grep -q 'login-gated' && ! printf '%s' "$out" | grep -qE 'https?://' && echo yes || echo no)"
   check "summary: encrypted block and details" yes \
     "$(printf '%s' "$out" | grep -q 'MRB3.AAAAfixture' && printf '%s' "$out" | grep -q '<details>' && echo yes || echo no)"
+  check "summary: prompt skills and the installed count are distinct" yes \
+    "$(printf '%s' "$out" | grep -q 'prompt skills loaded: mirrobot-labels' && printf '%s' "$out" | grep -q 'skills installed: 17' && echo yes || echo no)"
   check "summary: warnings surface" yes \
     "$(printf '%s' "$out" | grep -q 'dropped caps' && echo yes || echo no)"
   printf 'boom\n' > "$T/err.txt"

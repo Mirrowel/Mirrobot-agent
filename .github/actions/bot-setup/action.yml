@@ -652,26 +652,6 @@ runs:
           ~/.cache/opencode/models.json
         key: opencode-plugin-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.opencode_version.outputs.version }}-v3
 
-    # agent-browser is the one npm install in setup; its package is small, so
-    # this cache mostly saves registry round trips (2-4 seconds). The key
-    # tracks the latest published version, so an update is fetched once and
-    # the next save carries it; a failed lookup falls back to the prefix.
-    - name: Resolve the agent-browser version
-      id: ab_version
-      shell: bash
-      run: |
-        version="$(timeout 8 npm view agent-browser version 2>/dev/null | head -n 1 | tr -d '[:space:]')" || true
-        echo "version=${version:-unknown}" >> "$GITHUB_OUTPUT"
-
-    - name: Restore the npm cache from the previous run
-      continue-on-error: true
-      uses: actions/cache@v6
-      with:
-        path: ~/.npm
-        key: npm-agent-browser-${{ runner.os }}-${{ runner.arch }}-${{ steps.ab_version.outputs.version }}
-        restore-keys: |
-          npm-agent-browser-${{ runner.os }}-${{ runner.arch }}-
-
     # Deliberately after the opencode install and the SDK restore. The runner
     # has two cores, and a job started before them stretches from about 4
     # seconds to about 13 while it competes with them. Extensions launch
@@ -732,6 +712,9 @@ runs:
 
     - name: Wait for pack extensions and report
       shell: bash
+      env:
+        PLUGIN_CACHE_HIT: ${{ steps.plugin_cache.outputs.cache-hit }}
+        SDK_CACHE_HIT: ${{ steps.plugin_sdk.outputs.cache-hit }}
       run: python3 "${GITHUB_ACTION_PATH}/install-packs.py" wait
 
     # The boot above is opencode's first run: it installs any missing SDK and

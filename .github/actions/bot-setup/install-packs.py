@@ -738,7 +738,13 @@ def cmd_wait(args):
             for line in Path(job["log"]).read_text(errors="replace").splitlines():
                 if line.strip():
                     say(line)
-    binary = opencode_binary()
+    # Warm caches mean the agent's own opencode boot will load the plugins and
+    # SDK from disk; repeating that boot here would spend the same seconds
+    # twice. Run it only when a cache missed (the boot is what installs and
+    # lets the save steps capture the result).
+    skip_boot = (os.environ.get("PLUGIN_CACHE_HIT") == "true"
+                 and os.environ.get("SDK_CACHE_HIT") == "true")
+    binary = None if skip_boot else opencode_binary()
     pool = ThreadPoolExecutor(max_workers=1) if binary else None
     boot = pool.submit(opencode_report, binary) if pool else None
     for job in extension_jobs:

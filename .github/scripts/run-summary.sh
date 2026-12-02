@@ -165,7 +165,9 @@ run_id="$(j '.run_id')"; attempt="$(j '.attempt')"
 [ -n "$run_id" ] && add_detail "run ${run_id} attempt ${attempt:-1}"
 loaded="$(j '.skills.loaded | if type == "array" then join(", ") else . end')"
 if [ -n "$json" ] && [ -s "$json" ]; then
-  add_detail "skills loaded: ${loaded:-none}"
+  add_detail "prompt skills loaded: ${loaded:-none}"
+  installed="$(j '.skills.installed')"
+  [ -n "$installed" ] && add_detail "skills installed: ${installed}"
 fi
 mc_present="$(j '.mc.present')"
 if [ -n "$mc_present" ]; then

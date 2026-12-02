@@ -399,6 +399,28 @@ def _prepare_exports(exports: dict[str, dict]) -> dict[str, dict]:
 TOKEN_FIELDS = ("input", "output", "reasoning", "cache_read", "cache_write")
 
 
+def _installed_skills() -> int:
+    """Count the skill directories present for this run (names never leave).
+
+    SKILLS_DIR is the mirrobot prompt-skill home; ~/.agents/skills is the
+    content-pack home. Both may hold private skills, so only the count is
+    reported.
+    """
+    roots = [Path.home() / ".agents" / "skills"]
+    skills_dir = os.environ.get("SKILLS_DIR")
+    if skills_dir:
+        roots.append(Path(skills_dir))
+    names = set()
+    for root in roots:
+        try:
+            for child in root.iterdir():
+                if child.is_dir() and (child / "SKILL.md").is_file():
+                    names.add(child.name)
+        except OSError:
+            continue
+    return len(names)
+
+
 def _token_totals(exports: dict[str, dict]) -> dict:
     """Cumulative token/cost totals across the whole session family."""
     acc = {k: 0 for k in TOKEN_FIELDS}
@@ -813,7 +835,7 @@ def main(argv: list[str]) -> int:
             "keep": {"files": len(keep["files"]), "bytes": keep["bytes"]},
             "state": bool(state),
         },
-        "skills": {"loaded": loaded, "required": required},
+        "skills": {"loaded": loaded, "required": required, "installed": _installed_skills()},
         "sessions": exports,
         "mc": mc,
         "keep": keep,
@@ -891,7 +913,7 @@ def main(argv: list[str]) -> int:
                  if live else None),
         "tokens": totals,
         "turn_tokens": turn_totals,
-        "skills": {"loaded": loaded, "required": required},
+        "skills": {"loaded": loaded, "required": required, "installed": _installed_skills()},
         "mc": mc_summary,
         "keep": {"files": len(keep["files"]), "bytes": keep["bytes"]},
         "warnings": warnings,
