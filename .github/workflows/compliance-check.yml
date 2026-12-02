@@ -79,6 +79,10 @@ jobs:
     # Per-part pause (job-level; malformed variable = loud fail; missing = runs).
     if: github.event_name == 'workflow_dispatch' && vars.AGENT_PAUSED != 'true' && !fromJSON(vars.AGENT_PAUSED_PARTS_JSON || '{}')['compliance-check']
     runs-on: ubuntu-latest
+    outputs:
+      bot_names: ${{ steps.handoff.outputs.bot_names }}
+      run_started: ${{ steps.handoff.outputs.run_started }}
+      head_sha: ${{ steps.pr_info.outputs.head_sha }}
     
     # Minimal permissions following principle of least privilege
     permissions:
@@ -1262,33 +1266,53 @@ jobs:
             echo "No additional reviewers to mention"
           fi
 
-      - name: Verify Compliance Review Footers
-        id: verify
+      - name: Export verification handoff
+        id: handoff
+        # The verifier runs in its own job on a fresh runner. It needs the
+        # identity set and the run start captured BEFORE the agent ran; job
+        # outputs cannot be rewritten by the agent.
         if: always() && github.event_name == 'workflow_dispatch'
-        # No continue-on-error: repair-path failures must FAIL this step
-        # loudly (the no-candidate path above exits 0 softly).
+        run: |
+          echo "bot_names=${BOT_NAMES_JSON:-}" >> "$GITHUB_OUTPUT"
+          echo "run_started=${RUN_STARTED:-}" >> "$GITHUB_OUTPUT"
+
+  compliance-verify:
+    # Fresh runner, trusted checkout, no agent filesystem or agent-held env:
+    # a tampered /tmp/post or $GITHUB_ENV cannot verify its own report.
+    needs: compliance-check
+    if: always() && github.event_name == 'workflow_dispatch' && needs.compliance-check.result != 'skipped' && needs.compliance-check.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      statuses: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+
+      - name: Verify the compliance report
+        id: verify
         env:
-          GH_TOKEN: ${{ steps.setup.outputs.token }}
-          PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+          GH_TOKEN: ${{ secrets.ACCOUNT_GH_TOKEN || github.token }}
+          PR_HEAD_SHA: ${{ needs.compliance-check.outputs.head_sha }}
+          RUN_STARTED: ${{ needs.compliance-check.outputs.run_started }}
+          BOT_NAMES_JSON: ${{ needs.compliance-check.outputs.bot_names }}
           EXCEPTION_REQUEST: ${{ inputs.request }}
           EXTRA_TRUSTED_USERS: ${{ vars.TRUSTED_AGENT_USERS }}
         run: |
           set -e
 
-          # Degenerate-env guard (see pr-review.yml twin): empty RUN_STARTED
-          # would match everything - fail loudly instead of auditing blind.
-          if [ -z "${RUN_STARTED:-}" ] || [ -z "${PR_HEAD_SHA:-}" ]; then
-            echo "::error::RUN_STARTED/PR_HEAD_SHA missing from env - cannot attribute comments to this run. Failing closed."
+          if [ -z "${RUN_STARTED:-}" ] || [ -z "${PR_HEAD_SHA:-}" ] || [ -z "${BOT_NAMES_JSON:-}" ]; then
+            echo "::error::RUN_STARTED/PR_HEAD_SHA/BOT_NAMES_JSON missing from the handoff; cannot attribute the report. Failing closed."
             exit 1
           fi
           sleep 5  # Wait for API consistency
 
-          echo "Verifying latest compliance report footers against the INTENDED id..."
+          echo "Verifying the latest compliance report against the INTENDED id..."
 
-          # Authoritative reference: this run's PR number + head SHA (pinned at
-          # checkout). The posted marker is the agent's declaration and is
-          # audited against the intended pair - misspelled, mismatched, or
-          # missing markers are REPAIRED, not just warned about.
           EXPECTED_SIGNATURE="_Compliance verification by AI agent"
           EXPECTED_MARKER="<!-- compliance-check-id: ${PR_NUMBER}-${PR_HEAD_SHA} -->"
           EXPECTED_TAG='<!-- mirrobot:compliance -->'
@@ -1333,7 +1357,7 @@ jobs:
             needs_fix=true
           fi
 
-          posted_id=$(printf '%s' "$current_body" | grep -oE 'compliance-check-id: [0-9]+-[a-f0-9]+' | tail -1 | sed 's/compliance-check-id: //')
+          posted_id=$(printf '%s' "$current_body" | grep -oE 'compliance-check-id: [0-9]+-[a-f0-9]+' | tail -1 | sed 's/compliance-check-id: //' || true)
           posted_marker_sha=$(printf '%s' "$posted_id" | sed -n 's/^[0-9]*-//p')
           deliberate=false
           if [ -z "$posted_id" ]; then
@@ -1341,7 +1365,8 @@ jobs:
             needs_fix=true
           elif [ "$posted_id" != "${PR_NUMBER}-${PR_HEAD_SHA}" ]; then
             posted_marker_pr=$(printf '%s' "$posted_id" | sed -n 's/^\([0-9]*\)-.*/\1/p')
-            if [ "$posted_marker_pr" = "$PR_NUMBER" ] && [ -n "$posted_marker_sha" ] && git cat-file -e "${posted_marker_sha}^{commit}" 2>/dev/null; then
+            if [ "$posted_marker_pr" = "$PR_NUMBER" ] && [ -n "$posted_marker_sha" ] \
+               && gh api "/repos/${{ github.repository }}/commits/${posted_marker_sha}" --jq .sha >/dev/null 2>&1; then
               echo "::notice::Marker declares a different REAL commit (${posted_marker_sha}) on this PR - the agent's deliberate declaration; preserving it."
               deliberate=true
             else
@@ -1352,16 +1377,14 @@ jobs:
 
           # Exception provenance: the verifier owns parsing, roster and API
           # checks; the lane only builds the roster and fails closed.
-          roster_file=/tmp/exception-roster.txt
-          EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash /tmp/fetch-roster.sh --print \
+          roster_file="$RUNNER_TEMP/exception-roster.txt"
+          EXTRA_TRUSTED_USERS="${EXTRA_TRUSTED_USERS:-}" bash .github/scripts/fetch-roster.sh --print \
             | tr ',;' '\n\n' | tr -d ' \t\r' | tr 'A-Z' 'a-z' | awk 'NF' | sort -u > "$roster_file" || true
-          # The agent is a direct collaborator, so the roster contains it.
-          # It is never a waiver source; remove it from the verifier's list.
-          if [ -n "${BOT_NAMES_JSON:-}" ]; then
+          if [ -s "$roster_file" ]; then
             printf '%s' "$BOT_NAMES_JSON" | jq -r '.[]?' 2>/dev/null \
-              | tr -d '\r' | tr 'A-Z' 'a-z' | sort -u > /tmp/exception-bots.txt || true
-            if [ -s /tmp/exception-bots.txt ]; then
-              grep -vxF -f /tmp/exception-bots.txt "$roster_file" > "$roster_file.filtered" || true
+              | tr -d '\r' | tr 'A-Z' 'a-z' | sort -u > "$RUNNER_TEMP/exception-bots.txt" || true
+            if [ -s "$RUNNER_TEMP/exception-bots.txt" ]; then
+              grep -vxF -f "$RUNNER_TEMP/exception-bots.txt" "$roster_file" > "$roster_file.filtered" || true
               mv "$roster_file.filtered" "$roster_file"
             fi
           fi
@@ -1370,15 +1393,15 @@ jobs:
             exit 1
           fi
           echo "roster for exception provenance: $(wc -l < "$roster_file") login(s)"
-          printf '%s\n' "$current_body" > /tmp/compliance-report-body.md
+          report_file="$RUNNER_TEMP/compliance-report-body.md"
+          printf '%s\n' "$current_body" > "$report_file"
           req_flag=()
           [ -n "${EXCEPTION_REQUEST:-}" ] && req_flag=(--require-request)
-          bash /tmp/post/verify-exceptions.sh --report /tmp/compliance-report-body.md --roster "$roster_file" \
+          bash .github/scripts/post/verify-exceptions.sh --report "$report_file" --roster "$roster_file" \
             --repo "$GITHUB_REPOSITORY" --number "$PR_NUMBER" "${req_flag[@]}"
 
           if [ "$needs_fix" = true ]; then
             if [ "$deliberate" = true ]; then
-              # Preserve the agent's declared commit; repair only what's broken.
               effective_marker="<!-- compliance-check-id: ${posted_id} -->"
             else
               effective_marker="$EXPECTED_MARKER"
@@ -1387,10 +1410,10 @@ jobs:
             clean_body=$(printf '%s' "$current_body" | perl -0777 -pe 's/<!--\s*compliance-check-id:\s*[0-9]+-[a-f0-9]+\s*-->//g')
             clean_body=$(printf '%s' "$clean_body" | perl -0777 -pe 's/<!--\s*mirrobot:compliance\s*-->//g')
             clean_body=$(printf '%s' "$clean_body" | sed -e :a -e '/^\n*$/{$d;N;};/\n$/ba' | sed -e 's/[[:space:]]*$//')
-            printf '%s\n\n%s\n%s\n%s\n' "$clean_body" "$EXPECTED_TAG" "$EXPECTED_SIGNATURE" "$effective_marker" > /tmp/repaired_compliance_body.txt
-            gh api --method PATCH "/repos/${{ github.repository }}/issues/comments/$comment_id" -F body=@/tmp/repaired_compliance_body.txt
+            repaired="$RUNNER_TEMP/repaired_compliance_body.txt"
+            printf '%s\n\n%s\n%s\n%s\n' "$clean_body" "$EXPECTED_TAG" "$EXPECTED_SIGNATURE" "$effective_marker" > "$repaired"
+            gh api --method PATCH "/repos/${{ github.repository }}/issues/comments/$comment_id" -F body=@"$repaired"
 
-            # Re-verify the repair actually landed
             sleep 3
             recheck=$(gh api "/repos/${{ github.repository }}/issues/comments/$comment_id" --jq .body)
             if [[ "$recheck" == *"$EXPECTED_TAG"* && "$recheck" == *"$EXPECTED_SIGNATURE"* && "$recheck" == *"$effective_marker"* ]]; then
@@ -1406,16 +1429,13 @@ jobs:
           fi
 
       - name: Demote compliance status when verification fails
-        # The agent sets the compliance-check status before the report is
-        # verified. The status, not the job conclusion, gates the merge, so
-        # any verification failure must demote it. This step runs on every
-        # outcome (cancelled included) and fails the job when the demotion
-        # itself cannot be posted, so a green required check cannot outlive a
-        # rejected report.
-        if: always() && steps.verify.outcome != 'skipped'
+        # The status, not the job conclusion, gates the merge. Any outcome
+        # other than success demotes it; a failed demotion fails this job so
+        # the operator sees a green status that may still be stale.
+        if: always()
         env:
-          GH_TOKEN: ${{ steps.setup.outputs.token }}
-          PR_HEAD_SHA: ${{ steps.pr_info.outputs.head_sha }}
+          GH_TOKEN: ${{ secrets.ACCOUNT_GH_TOKEN || github.token }}
+          PR_HEAD_SHA: ${{ needs.compliance-check.outputs.head_sha }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
         run: |
           set -uo pipefail
@@ -1427,10 +1447,10 @@ jobs:
             echo "::error::Verification did not pass and no head SHA is available to demote the status."
             exit 1
           fi
-          if ! attempt=$(bash /tmp/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
+          if ! attempt=$(bash .github/scripts/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
               --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD_SHA" --context compliance-check 2>&1); then
             sleep 3
-            attempt=$(bash /tmp/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
+            attempt=$(bash .github/scripts/post/set-status.sh failure "Compliance verification failed; the report is not trusted" \
               --repo "$GITHUB_REPOSITORY" --sha "$PR_HEAD_SHA" --context compliance-check 2>&1) || {
                 echo "::error::Could not demote the compliance status; a stale green status may gate the merge. Manual action required."
                 echo "$attempt"

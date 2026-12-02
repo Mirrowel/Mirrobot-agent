@@ -1353,7 +1353,8 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf verifies exception provenance against the API" "$(grep -q 'verify-exceptions.sh' "$WFF" && ! grep -q 'grep -qiw' "$WFF" && echo yes || echo no)"
     row yes "state: $wf delegates exception parsing and provenance to the verifier" "$(grep -q 'verify-exceptions.sh' "$WFF" && grep -q -- '--require-request' "$WFF" && grep -q -- '--number "\$PR_NUMBER"' "$WFF" && echo yes || echo no)"
     row yes "state: $wf removes the agent identity from the verifier roster" "$(grep -q 'exception-bots.txt' "$WFF" && echo yes || echo no)"
-    row yes "state: $wf demotes the compliance status when verification fails" "$(grep -q 'Demote compliance status when verification fails' "$WFF" && grep -q "steps.verify.outcome != 'skipped'" "$WFF" && grep -q 'set-status.sh failure' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf demotes the compliance status when verification fails" "$(grep -q 'compliance-verify:' "$WFF" && grep -q 'needs.compliance-check.outputs.head_sha' "$WFF" && grep -q 'set-status.sh failure' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf verifies from a fresh trusted checkout, not the agent's /tmp" "$(grep -q 'ref: \${{ github.event.repository.default_branch }}' "$WFF" && grep -q '.github/scripts/post/verify-exceptions.sh' "$WFF" && ! grep -q '/tmp/post/verify-exceptions.sh' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
@@ -2867,8 +2868,10 @@ sec_27_bot_names_json_shadowing_fix_live_caught() {
 # FLAT variable format into every `jq --argjson` consumer ("jq: invalid
 # JSON text passed to --argjson"); the old in-step normalizers only ran on
 # routed-comment dispatches, so stub-dispatched auto reviews died too.
-check "names-json: NO env: declaration in the agent workflows" "0" \
-  "$(grep -c 'BOT_NAMES_JSON: ${{' "$SCRIPT_DIR"/../workflows/thread-turn.yml "$SCRIPT_DIR"/../workflows/compliance-check.yml "$SCRIPT_DIR"/../workflows/bot-reply-guest.yml | awk -F: '{s+=$2} END{print s}')"
+check "names-json: no flat-identity env declaration in the agent workflows" "0" \
+  "$(grep -cE 'BOT_NAMES_JSON: \$\{\{ (vars|env)\.' "$SCRIPT_DIR"/../workflows/thread-turn.yml "$SCRIPT_DIR"/../workflows/compliance-check.yml "$SCRIPT_DIR"/../workflows/bot-reply-guest.yml | awk -F: '{s+=$2} END{print s}')"
+check "names-json: the fresh verify job receives the normalized array handoff" "1" \
+  "$(grep -c 'BOT_NAMES_JSON: ${{ needs.compliance-check.outputs.bot_names }}' "$SCRIPT_DIR"/../workflows/compliance-check.yml | tr -d ' ')"
 check "names-json: unconditional normalize step in every agent lane" "3" \
   "$(grep -l 'name: Normalize identity list' "$SCRIPT_DIR"/../workflows/thread-turn.yml "$SCRIPT_DIR"/../workflows/compliance-check.yml "$SCRIPT_DIR"/../workflows/bot-reply-guest.yml | wc -l | tr -d ' ')"
 # Behavioral probe of the normalize pipeline itself (the exact chain the
@@ -3537,28 +3540,28 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
 **Ruling:** **Accepted** - C-1, maintainer call.'
   outsider='### ⚖️ Exceptions
 **Waiver:** @stranger https://github.com/o/r/issues/comments/66 "I waive everything." (C-1).
-**Ruling:** **Accepted** - claimed waiver.'
+**Ruling:** **Accepted** - C-1, claimed waiver.'
   check "rules: a report with no Exceptions section is refused" "1" "$(run_exc '## report')"
   check "rules: none with no request passes" "0" "$(run_exc "$none")"
   check "rules: a denied request passes without a waiver" "0" "$(run_exc "$quoted")"
   check "rules: accepted with no cited waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
-**Ruling:** **Accepted** - trust me.')"
+**Ruling:** **Accepted** - C-1, trust me.')"
   check "rules: an accepted request with no maintainer comment behind it is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Request:** "accept C-1".
-**Ruling:** **Accepted** - the request asked for it.')"
+**Ruling:** **Accepted** - C-1, the request asked for it.')"
   check "rules: accepted from a roster waiver passes" "0" "$(run_exc "$waived")"
   check "rules: accepted from an outsider is refused" "1" "$(run_exc "$outsider")"
   check "rules: a login that differs from the comment author is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/66 "I waive everything." (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: a misquoted waiver is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-2 is fine too" (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: the unfilled template is refused" "1" "$(run_exc '### ⚖️ Exceptions
 [AI to complete: rule on each exception request or maintainer waiver here, then remove this line]')"
   check "rules: a prose roster word is not a waiver login" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @trusted (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   # GitHub prints a PR comment as .../pull/N#issuecomment-ID; that shape must
   # verify too, and a period inside the bold Accepted must still count.
   check "rules: a pull-anchor waiver URL verifies" "0" "$(run_exc '### ⚖️ Exceptions
@@ -3576,12 +3579,12 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
   printf 'mirrobot-agent\noctocat\n' > "$T/roster-bot.txt"
   bot_body='### ⚖️ Exceptions
 **Waiver:** @mirrobot-agent https://github.com/o/r/issues/comments/88 "I waive C-1." (C-1).
-**Ruling:** **Accepted**.'
+**Ruling:** **Accepted** - C-1.'
   check "rules: the agent's own comment is never a waiver" "1" "$(run_exc_roster "$bot_body" "$T/roster-bot.txt" '["mirrobot-agent"]')"
   check "rules: a CR-suffixed identity still blocks the agent" "1" "$(run_exc_roster "$bot_body" "$T/roster-bot.txt" $'["mirrobot-agent"]\r\n')"
   # Markup and case must not choose the verdict.
   check "rules: an unbolded Ruling still requires a waiver" "1" "$(run_exc '### ⚖️ Exceptions
-Ruling: **Accepted** - no waiver.')"
+Ruling: **Accepted** - C-1, no waiver.')"
   check "rules: an unbolded accepted with a real waiver passes" "0" "$(run_exc_roster '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
 Ruling: **Accepted** - C-1.' "$T/roster.txt")"
@@ -3595,10 +3598,10 @@ None.
 
 ### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: an H4 decoy cannot hide a ruling" "1" "$(run_exc '#### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted**.
+**Ruling:** **Accepted** - C-1.
 
 ### ⚖️ Exceptions
 None.')"
@@ -3606,13 +3609,13 @@ None.')"
 None.')"
   check "rules: a waiver from another thread is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/44 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: a waiver from another repository is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/evil/r/issues/comments/99 "C-1 is fine to skip" (C-1).
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: a waiver that names no finding id is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "we cover it next PR".
-**Ruling:** **Accepted**.')"
+**Ruling:** **Accepted** - C-1.')"
   check "rules: an Accepted claim on a Denied line is refused" "1" "$(run_exc '### ⚖️ Exceptions
 **Ruling:** **Denied** - no maintainer comment. C-2 stands **Accepted** per the earlier discussion.')"
   check "rules: a quoted Ruling token in a Request does not create a ruling" "0" "$(run_exc '### ⚖️ Exceptions
@@ -3660,6 +3663,37 @@ None.')"
 ### not a heading
 ```
 **Ruling:** **Accepted** - C-1, trust me.')"
+  # Plain, table, italic, HTML and heading acceptance forms must not slip past
+  # the ruling scan when a Denied ruling is present.
+  check "rules: plain Accepted with a finding id is a claim" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+Status: Accepted. C-1 is waived.')"
+  check "rules: a table-row acceptance is a claim" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+| C-1 | Accepted |')"
+  check "rules: an italic acceptance is a claim" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+*Accepted* C-1')"
+  check "rules: an HTML acceptance is a claim" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+<b>Accepted</b> C-1')"
+  check "rules: an Accepted heading is a claim" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - C-1.
+### Accepted')"
+  check "rules: a space before the Ruling colon is classified" "0" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling :** **Accepted** - C-1.')"
+  check "rules: require-request rejects a no-ruling None" "1" "$(printf '%s\n' "$none" > "$T/body.md"; PATH="$T/excbin:$PATH" BOT_NAMES_JSON="$DEFAULT_BOTS" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" --repo o/r --number 32 --require-request >/dev/null 2>&1; echo $?)"
+  # A valid waiver under an H4 subheading binds normally.
+  check "rules: an H4 subheading keeps a valid waiver in scope" "0" "$(run_exc '### ⚖️ Exceptions
+#### Waived
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted** - C-1.')"
+  # Duplicate isolation: the same comment cited twice for the same finding.
+  check "rules: a comment cited twice is refused even for one finding" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted** - C-1.')"
 
   # Post helpers: a PR number must resolve for Projects v2, and review
   # threads must follow the cursor past the first 100.

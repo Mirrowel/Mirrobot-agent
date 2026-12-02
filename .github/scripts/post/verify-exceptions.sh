@@ -53,11 +53,17 @@ fail() { echo "::error::$*"; exit 1; }
 norm() { tr '\n' ' ' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//'; }
 
 # A ruling line starts (after an optional list marker) with the Ruling label,
-# with or without bold/italic stars; the colon may sit inside the emphasis.
-RULING_RE='^[[:space:]]*([-*+]|[0-9]+\.)?[[:space:]]*[*_]{0,2}[Rr][Uu][Ll][Ii][Nn][Gg][*_]{0,2}:'
-# An acceptance-shaped claim in any common Markdown form.
-ACCEPT_RE='\*\*[^*]*[Aa]ccepted[^*]*\*\*|__[^_]*[Aa]ccepted[^_]*__|>[^<]*[Aa]ccepted'
+# with or without bold/italic stars; spaces before the colon are tolerated.
+RULING_RE='^[[:space:]]*([-*+]|[0-9]+\.)?[[:space:]]*[*_]{0,2}[Rr][Uu][Ll][Ii][Nn][Gg][*_]{0,2}[[:space:]]*:'
+# An acceptance-shaped claim in common Markdown, or plain text that pairs the
+# word with a finding id ("Accepted C-1", "| C-1 | Accepted |").
+ACCEPT_RE='\*\*[^*]*[Aa]ccepted[^*]*\*\*|__[^_]*[Aa]ccepted[^_]*__|_[^_]*[Aa]ccepted[^_]*_|<b>[^<]*[Aa]ccepted[^<]*</b>|>[^<]*[Aa]ccepted'
 is_ruling_line() { printf '%s' "$1" | grep -qiE "$RULING_RE"; }
+has_accept_claim() {
+  printf '%s' "$1" | grep -qiE "$ACCEPT_RE" && return 0
+  printf '%s' "$1" | grep -qiE '^[[:space:]]*#+[[:space:]]+.*accepted' && return 0
+  printf '%s' "$1" | grep -qiE '[Aa]ccepted' && printf '%s' "$1" | grep -qE 'C-[0-9]+'
+}
 
 # Count every heading form (ATX any level, setext, HTML), ignoring fenced
 # blocks. An H1/H2/H4 decoy above or below the section must be seen.
@@ -70,11 +76,16 @@ atx=$(awk '
 setext=$(awk '
   /^[ \t]*(```|~~~)/ { fence = !fence; prev = ""; next }
   fence { prev = ""; next }
-  prev ~ /^[ \t]*[Ee]xceptions[ \t]*$/ && $0 ~ /^[ \t]*[=-]+[ \t]*$/ { c++ }
+  tolower(prev) ~ /exceptions/ && $0 ~ /^[ \t]*[=-]+[ \t]*$/ { c++ }
   { prev = $0 }
   END { print c+0 }
 ' "$REPORT")
-html=$(grep -ciE '<h[1-6][^>]*>[^<]*exceptions' "$REPORT" || true)
+html=$(awk '
+  /^[ \t]*(```|~~~)/ { fence = !fence; next }
+  fence { next }
+  tolower($0) ~ /<h[1-6][^>]*>[^<]*exceptions/ { c++ }
+  END { print c+0 }
+' "$REPORT")
 heads=$((atx + setext + html))
 [ "$heads" -eq 1 ] || fail "Compliance report must contain exactly one Exceptions heading (found ${heads:-0})."
 
@@ -102,8 +113,16 @@ fi
 all_rulings=$(grep -ciE "$RULING_RE" "$REPORT" || true)
 sec_rulings=$(printf '%s\n' "$section" | grep -ciE "$RULING_RE" || true)
 [ "$all_rulings" -eq "$sec_rulings" ] || fail "A Ruling line appears outside the Exceptions section."
-all_acc=$(grep -ciE "$ACCEPT_RE" "$REPORT" || true)
-sec_acc=$(printf '%s\n' "$section" | grep -ciE "$ACCEPT_RE" || true)
+all_acc=0
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  has_accept_claim "$line" && all_acc=$((all_acc + 1))
+done < "$REPORT"
+sec_acc=0
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  has_accept_claim "$line" && sec_acc=$((sec_acc + 1))
+done < <(printf '%s\n' "$section")
 [ "$all_acc" -eq "$sec_acc" ] || fail "An Accepted claim appears outside the Exceptions section."
 
 # Classify each Ruling line by its FIRST verdict word after the first Ruling
@@ -115,18 +134,18 @@ while IFS= read -r line; do
   is_ruling_line "$line" || continue
   rulings=$((rulings + 1))
   clean=$(printf '%s' "$line" | tr -d '*`_')
-  rest=${clean#*[Rr][Uu][Ll][Ii][Nn][Gg]:}
+  rest=$(printf '%s' "$clean" | sed -E 's/^[^:]*:[[:space:]]*//')
   verdict=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//' | tr 'A-Z' 'a-z' | sed 's/\.$//')
   case "$verdict" in
     accepted)
       accepted=$((accepted + 1))
-      ids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ')
+      ids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ' || true)
       [ -n "$ids" ] || malformed="${malformed}${line} (no C-n finding id) "
       accepted_ids="${accepted_ids}${ids}"$'\n' ;;
     denied) ;;
     *) malformed="${malformed}${line} (verdict: ${verdict:-empty}) " ;;
   esac
-  if [ "$verdict" != "accepted" ] && printf '%s' "$line" | grep -qiE "$ACCEPT_RE"; then
+  if [ "$verdict" != "accepted" ] && has_accept_claim "$line"; then
     fail "An Accepted claim appears on a ruling that is not Accepted."
   fi
 done < <(printf '%s\n' "$section")
@@ -137,19 +156,22 @@ done < <(printf '%s\n' "$section")
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   is_ruling_line "$line" && continue
-  if printf '%s' "$line" | grep -qiE "$ACCEPT_RE"; then
+  if printf '%s' "$line" | grep -qiE '^[[:space:]]*#+[[:space:]]+.*accepted'; then
+    fail "An Accepted statement appears as a heading; every acceptance must be a Ruling."
+  fi
+  if has_accept_claim "$line"; then
     fail "An Accepted claim appears outside a Ruling line; every acceptance must be a Ruling."
   fi
 done < <(printf '%s\n' "$section")
 
+if [ "$REQ" = 1 ] && ! printf '%s' "$section" | grep -qF '**Request:**'; then
+  fail "An exception request was dispatched but the report does not quote it with a **Request:** line."
+fi
 if [ "$rulings" -eq 0 ]; then
   if printf '%s' "$section" | grep -qiE "$ACCEPT_RE|\*\*waiver:\*\*|\*\*request:\*\*|ruling[[:space:]]*:|[Aa]ccepted"; then
     fail "The Exceptions section cites a waiver or request, or states a ruling, without a Ruling line."
   fi
   exit 0
-fi
-if [ "$REQ" = 1 ] && ! printf '%s' "$section" | grep -qF '**Request:**'; then
-  fail "An exception request was dispatched but the report does not quote it with a **Request:** line."
 fi
 if [ "$accepted" -gt 0 ] && ! printf '%s' "$section" | grep -qE '\*\*Waiver:\*\*[[:space:]]*@[A-Za-z0-9-]+[[:space:]]+https://github\.com/[^[:space:]#]+(#issuecomment-[0-9]+|/issues/comments/[0-9]+)'; then
   fail "An exception is accepted without a cited waiver comment (**Waiver:** @login <comment-url> \"<quote>\" (C-n)). Provenance missing."
@@ -187,7 +209,7 @@ while IFS= read -r line; do
   fi
   rest=$(printf '%s' "$line" | sed -E 's@^.*https://github\.com/[^[:space:]#]+(#issuecomment-[0-9]+|/issues/comments/[0-9]+)@@')
   quote=$(printf '%s' "$rest" | sed -nE 's@^[^"]*"([^"]*)".*@\1@p' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')
-  wids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ')
+  wids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ' || true)
   [ -n "$login" ] || fail "A waiver line names no login."
   [ -n "$url" ] || fail "The waiver from @$login names no comment URL."
   [ -n "$quote" ] || fail "The waiver from @$login carries no quoted text."

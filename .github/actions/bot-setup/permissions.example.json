@@ -190,7 +190,13 @@
 			"*GITHUB_ENV*": "deny",
 			"*GITHUB_OUTPUT*": "deny",
 			"*GITHUB_STEP_SUMMARY*": "deny",
-			"*/tmp/post*": "deny"
+			"*sed -i*/tmp/post*": "deny",
+			"*cp * /tmp/post*": "deny",
+			"*mv * /tmp/post*": "deny",
+			"*tee /tmp/post*": "deny",
+			"*chmod */tmp/post*": "deny",
+			"* > /tmp/post*": "deny",
+			"* >> /tmp/post*": "deny"
 		},
 		"read": {
 			"*": "allow",
