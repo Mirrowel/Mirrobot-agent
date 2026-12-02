@@ -1,3 +1,13 @@
+> **Snapshot, not the live pack.** This is the review pack assembled for PR #28
+> on 2026-12-01 from the `agentlib-review` manifest (`mission-review`,
+> `protocol-review`, `review-verdicts`, `review-submission`, `scope-of-action`,
+> `inline:labels`). Current source: `.github/prompts/manifests/agentlib-review.manifest`
+> and its parts; `generate-review-kit.sh` bakes the live paths, review type and
+> label palette. The hardcoded PR number 28, the diff paths and the
+> `bug|feat|fix` palette are capture values, not current defaults. The current
+> protocol also reads `/tmp/instructions/review-memory.md` and, for an inline
+> summon, acknowledges in the review thread.
+
 # [MISSION: CODE REVIEW]
 
 ## Your Role

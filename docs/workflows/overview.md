@@ -1,21 +1,23 @@
 # Workflows
 
-One page per workflow. Each page covers: what triggers it, where it executes from, what it can do, every knob it reads, what its failures mean, and how to test it.
+One page per workflow or lane. Each page covers: what triggers it, where it executes from, what it can do, every knob it reads, what its failures mean, and how to test it.
 
 | Workflow | One-liner | Page |
 |---|---|---|
-| Agent Router | The single comment entrypoint, parses, dispatches exactly one target per match | [agent-router.md](agent-router.md) |
-| PR Review Trigger | Zero-secret stub: decides review-wanted, posts the pending marker, dispatches the thread agent | [thread-lane.md](thread-lane.md) |
-| Inline Review Comment Router | Zero-secret signal: dispatches the thread agent for an @mention in an inline review comment | [thread-lane.md](thread-lane.md) |
+| Agent Router | The single comment entrypoint (`issue_comment`, `discussion_comment`, `discussion`), parses once and dispatches one target per match | [agent-router.md](agent-router.md) |
+| PR Review Trigger | Zero-secret `pull_request_target` stub: decides review-wanted, posts the pending marker, dispatches the thread agent | [thread-lane.md](thread-lane.md) |
+| Inline Review Comment Router | Zero-secret `pull_request_review_comment` signal: dispatches the thread agent for an @mention in an inline review comment | [thread-lane.md](thread-lane.md) |
 | Inline Review Comment Bridge | `workflow_run` completion: finishes the dispatch for fork PRs (read-only tokens) | [thread-lane.md](thread-lane.md) |
-| Thread Agent | One persistent session per thread: triage, review, mentions, fixes, merge orders | [thread-lane.md](thread-lane.md) |
-| Compliance Check | The end-of-life merge audit (`/mirrobot-check`) | [compliance-check.md](compliance-check.md) |
-| Compliance Gate | Redundant pending-marker poster, insurance against silent API outages | [compliance-gate.md](compliance-gate.md) |
-| Bot Reply (Guest) | The guest lane: agent sessions in FOREIGN repos (cross-repo mentions, foreign reviews/discussions) | [bot-reply-guest.md](bot-reply-guest.md) |
-| Mention Poller | Cross-repo ears: the account's notifications → guest sessions | [mention-poller.md](mention-poller.md) |
-| Agent Bootstrap | One-dispatch setup: seeds every variable, prints the secrets checklist | [agent-bootstrap.md](agent-bootstrap.md) |
-| Excerpts Refresh | Weekly rebuild of the landing page's auto-card pool | [excerpts-refresh.md](excerpts-refresh.md) |
-| Scrub Fixture Suite | The batteries, CI enforcement of every contract in these docs | [scrub-fixtures.md](scrub-fixtures.md) |
+| Thread Turn | The home lane (`issues: opened`, dispatches, or manual; the old PR Review, Bot Reply and Issue Analysis workflows are retired): one persistent session per thread for triage, review, mentions, fixes and merge orders | [thread-lane.md](thread-lane.md) |
+| Compliance Check | Manual or router dispatch (`/mirrobot-check`): the end-of-life merge audit | [compliance-check.md](compliance-check.md) |
+| Compliance Gate | `pull_request_target` redundant pending-marker poster, insurance against silent API outages | [compliance-gate.md](compliance-gate.md) |
+| Bot Reply (Guest) | The guest lane, dispatched by the Mention Poller or manually: agent sessions in FOREIGN repos (cross-repo mentions, foreign reviews/discussions) | [bot-reply-guest.md](bot-reply-guest.md) |
+| Mention Poller | `repository_dispatch` (worker) or manual: cross-repo ears, the account's notifications become guest sessions | [mention-poller.md](mention-poller.md) |
+| Agent Bootstrap | `workflow_dispatch` one-dispatch setup: seeds the defaulted control-panel variables, prints the secrets checklist | [agent-bootstrap.md](agent-bootstrap.md) |
+| Excerpts Refresh | Weekly schedule or manual: rebuilds the landing page's auto-card pool | [excerpts-refresh.md](excerpts-refresh.md) |
+| Scrub Fixture Suite | Path-filtered `push`/`pull_request` and manual: the batteries, CI enforcement of the machine-checkable contracts | [scrub-fixtures.md](scrub-fixtures.md) |
+
+**Execution branches.** The automated agent entry paths run from the default branch. The zero-secret PR dispatchers are the exceptions: `PR Review Trigger` and `Compliance Gate` run under `pull_request_target` from the PR's base branch, and `Inline Review Comment Router` runs under `pull_request_review_comment` from the PR's merge commit, with its `workflow_run` bridge on the default branch. `pull_request_target` is reserved for zero-secret, no-checkout dispatchers, so fork PRs are not parked behind maintainer approval. The `Scrub Fixture Suite` runs on the pushed commit or PR and holds no secrets.
 
 ## The shared lifecycle
 
@@ -29,6 +31,6 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Session sharing**: every agent run produces an encrypted session archive (`MRB3`, Actions artifact kept 30 days; after a successful upload that continues the same session, a thread's superseded archives are pruned unless `SESSION_STATE_KEEP_HISTORY=true`; a failed upload or a fresh fallback deletes nothing), plus an offline snapshot stored separately only when the run has no live share (7 days). With the OpenShare secret set, sessions also stream live to the operator's worker. Output is piped through `share-filter.sh`, which redacts credential-shaped content and keeps share URLs out of public logs. See [security.md](../security.md#encrypted-session-sharing).
 - **Run summaries**: each lane renders one digest through `run-summary.sh` (thread, trigger, session state, token/cost totals for the session and the turn, live-share state, archive and snapshot names; the sealed meta blob and the compliance usage block stay collapsed). Agent workflow runs carry a readable `run-name` (`Thread turn · pr #32 · mention`), and the router links the run it spawned straight from `gh workflow run`'s output.
 - **Config lifecycle**: config + plugins are deleted seconds after opencode boots; an `if: always()` step guarantees removal on every exit path.
-- **Reactions**: the post that triggered the run gets 👀 → 🚀/😕 everywhere: comments, inline review comments, PR and issue bodies, discussion subjects (GraphQL). The agent may add its own tasteful reactions.
+- **Reactions**: the post that triggered the run gets 👀 → 🚀/😕 everywhere: comments, inline review comments, PR and issue bodies, discussions (comments and subjects, GraphQL). The agent may add its own tasteful reactions.
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
 - **Merge orders**: a maintainer's explicit order to merge a PR ends through the merge endpoint (`/tmp/instructions/merge.md`): the agent's own approving review at the final head, the compliance status read (it may start the check with `/tmp/post/run-compliance.sh`, the one dispatch an agent session is allowed), then a merge pinned to that head. It never merges on its own initiative and never bypasses the ruleset.

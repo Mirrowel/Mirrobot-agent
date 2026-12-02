@@ -44,10 +44,10 @@ The **[Ask Mirrobot](#landing-page--badge)** badge in the row above is this proj
 | | The agent will... |
 |---|---|
 | 🔍 **Analyze every new issue** | Assess the problem, hunt duplicates, trace the root cause through your code, then grade it (how bad, how good if done, how risky) and label it |
-| 🧠 **Review every pull request** | Severity-graded findings (🔴 🟠 🟡 🔵), inline on the exact lines, with a justified verdict in plain words |
+| 🧠 **Review pull requests** | Severity-graded findings (🔴 🟠 🟡 🔵), inline on the exact lines, with a justified verdict in plain words |
 | ✅ **Audit merge readiness** | On `/mirrobot-check`: documentation, consistency, good practices, gating the merge via a real status check |
 | 💬 **Answer anywhere** | `@mirrobot-agent` in any issue or PR: questions answered, code investigated, other PRs reviewed on demand |
-| 🌡️ **Judge without ceremony** | "Check this PR, is it good?" gets a calibrated opinion — a judgment-first comment, findings anchored inline where they earn it, an honest scope note — never a heavyweight review object unless you actually ask for a review |
+| 🌡️ **Judge without ceremony** | "Check this PR, is it good?" gets a calibrated opinion: a judgment-first comment, findings anchored inline where they earn it, an honest scope note, never a heavyweight review object unless you actually ask for a review |
 | 🔧 **Contribute code** | "Fix this" → it branches, implements, self-reviews, and opens a PR, never touching your workflows |
 | 🛡️ **Refuse to be exploited** | Injection-hardened, adversarially tested, scrubbed workspaces, least-privilege tokens |
 
@@ -73,43 +73,60 @@ Every finding carries its severity. The verdict always says *why*. Push a fix an
 ```mermaid
 flowchart TB
     subgraph events["GitHub events"]
-        C[comment created]
+        C[comment or discussion mention]
         I[issue opened]
-        P[PR activity]
+        P[PR opened, ready, reopened, pushed]
+        RC[inline review comment]
+        N[account notification]
+        D[.github change]
+        M[manual dispatch]
+        S[weekly schedule]
     end
 
-    C --> ROUTER["<b>Agent Router</b><br/>one comment → one run<br/>(dispatches by comment id)"]
-    I --> ISSUE["<b>Issue Analysis</b>"]
-    P --> STUB["<b>PR Review Trigger</b><br/>zero-secret stub: decide +<br/>pending merge-blocker status"]
+    C --> ROUTER["<b>Agent Router</b><br/>parses once, dispatches per match"]
+    I --> TURN
+    P --> STUB["<b>PR Review Trigger</b><br/>zero-secret base-branch stub:<br/>decide + pending merge-blocker status"]
     P --> GATE["<b>Compliance Gate</b><br/>redundant pending-status poster"]
-    STUB -->|review wanted only| REVIEW
+    RC --> SIGNAL["<b>Inline Review Comment Router</b><br/>zero-secret signal, PR merge commit"]
+    N --> POLLER["<b>Mention Poller</b><br/>re-verified cross-repo triggers"]
+    D --> FIX["<b>Scrub Fixture Suite</b><br/>batteries on the branch under test"]
+    M --> BOOT["<b>Agent Bootstrap</b><br/>seed defaults and labels"]
+    S --> EXCERPTS["<b>Excerpts Refresh</b><br/>landing-page card pool"]
 
-    subgraph agent["Agent workflows, privileged, run from the default branch"]
-        REVIEW["<b>PR Review</b><br/>severity + verdicts"]
-        BOT["<b>Bot Reply</b><br/>strategies + review kit"]
-        COMPL["<b>Compliance Check</b><br/>merge audit"]
-        ISSUE
+    subgraph agent["Agent work, privileged, from the default branch"]
+        TURN["<b>Thread Turn</b><br/>one session per thread:<br/>triage, review, delta, reply, fix"]
+        COMPL["<b>Compliance Check</b><br/>end-of-life merge audit"]
+        VERIFY["<b>Compliance Verify job</b><br/>separate job, fresh runner"]
+        GUEST["<b>Bot Reply (Guest)</b><br/>foreign-repo sessions"]
     end
 
-    ROUTER --> BOT & REVIEW & COMPL
+    ROUTER -->|mention| TURN
+    ROUTER -->|/mirrobot-check| COMPL
+    STUB -->|review wanted| TURN
+    SIGNAL -->|direct dispatch| TURN
+    SIGNAL -.->|read-only fork token| BRIDGE["<b>Inline Review Comment Bridge</b><br/>workflow_run fallback"]
+    BRIDGE --> TURN
+    POLLER --> GUEST
+    COMPL --> VERIFY
 
     subgraph engine["Every agent run"]
         S1["1 · Identity: account PAT or App token<br/>(scope-gated, fail-fast)"]
         S2["2 · Trusted artifacts secured<br/>before any PR checkout"]
         S3["3 · Workspace scrub + taint alarm<br/>(removed files quarantined, readable as data)"]
         S4["4 · Context: 3-block review memory,<br/>diffs, trusted roster, requester trust line"]
-        S5["5 · Prompt assembled from parts<br/>(30 parts → 14 mode manifests)"]
+        S5["5 · Prompt assembled from parts<br/>(38 parts → 13 mode manifests)"]
         S6["6 · OpenCode session<br/>the agent does the work"]
         S7["7 · Verification: footer/SHA checks,<br/>repair, reactions"]
-        S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7
+        S8["8 · Sealed session archive (MRB3, 30 days)<br/>+ offline snapshot (7 days, no live share by default)"]
+        S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8
     end
 
-    REVIEW & BOT & COMPL & ISSUE --> engine
+    TURN & COMPL & GUEST --> engine
 ```
 
-**The core security principle: PR content is only ever data.** Privileged workflows always execute the default branch's copy of themselves; a malicious PR cannot redefine the pipeline that reviews it. Untrusted text never touches a shell except through environment variables. Everything the agent auto-loads from a checkout (instruction files, agent configs, skills) survives only when its bytes match a state a trusted branch shipped; otherwise it's removed, logged, and quarantined for the agent to read as data. The details are in [security](docs/security.md); read them before you open this to strangers.
+**The core security principle: PR content is only ever data.** Agent work always executes the default branch's copy of its workflows; a malicious PR cannot redefine the agent pipeline that reviews it. The only agent-path workflows whose execution copy a PR event chooses are zero-secret, no-checkout event stubs: the two base-branch markers and the merge-commit inline-review signal. Untrusted text never touches a shell except through environment variables. Everything the agent auto-loads from a checkout (instruction files, agent configs, skills) survives only when its bytes match a state a trusted branch shipped; otherwise it's removed, logged, and quarantined for the agent to read as data. The details are in [security](docs/security.md); read them before you open this to strangers.
 
-And the platform checks itself: a fixture suite and prompt structural checks run in CI on every change to `.github/`, so drift shows up as a red build instead of a silent change. CI enforces machine contracts only (assembly integrity, placeholder completeness, marker couplings, security behavior) — prompt prose is never pinned, so forks can reword anything.
+And the platform checks itself: a fixture suite and prompt structural checks run in CI on every change under `.github/scripts`, `.github/prompts`, `.github/actions`, or `.github/workflows`, so drift shows up as a red build instead of a silent change. CI enforces machine contracts only (assembly integrity, placeholder completeness, marker couplings, security behavior); prompt prose is never pinned, so forks can reword anything.
 
 ---
 
@@ -117,7 +134,7 @@ And the platform checks itself: a fixture suite and prompt structural checks run
 
 ### 1. Install the platform
 
-Copy `.github/` from this repo into yours, on the default branch. That's the whole platform.
+Copy `.github/` and `mrb3.py` from this repo into yours, on the default branch. That's the whole runtime: workflows, prompts, scripts, the composite action, and the MRB3 archive sealer.
 
 Two optional companions, each enabling one feature:
 
@@ -130,9 +147,9 @@ Two optional companions, each enabling one feature:
 
 **Option A: bot account** (recommended): a dedicated user account with a **classic PAT, `public_repo` scope only** (no `workflow` scope; the platform rejects it), invited to the repo as a collaborator with Write.
 
-**Option B, GitHub App**: [create an App](https://docs.github.com/en/apps/creating-github-apps) with **Contents: read · Issues: read/write · Pull requests: read/write**, install it on the repo.
+**Option B, GitHub App**: [create an App](https://docs.github.com/en/apps/creating-github-apps) with read/write on the surfaces the lanes use: **Contents · Issues · Pull requests · Discussions · Commit statuses · Actions**, install it on the repo. App mode needs **Variables: write** only if Agent Bootstrap should seed through the App.
 
-Both work identically downstream; presence of the account token selects account mode automatically.
+Presence of the account token selects account mode automatically; otherwise the App pair is used.
 
 ### 3. Add secrets
 
@@ -165,7 +182,7 @@ For orientation, a minimal config looks like:
 }
 ```
 
-Then run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow`, needs repo write access): it creates every tuning variable with its safe default (never overwrites) and prints the full secrets checklist into the run summary. Full reference with where-to-get-everything: [Configuration](#configuration).
+Then run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow`, needs repo write access): it seeds the tuning variables it owns, creates missing labels from `.github/labels.txt`, and prints a secrets checklist into the run summary. It never overwrites existing values or labels. Full reference with where-to-get-everything: [Configuration](#configuration).
 
 ### 4. Gate merges (recommended)
 
@@ -175,7 +192,7 @@ With that ruleset in place you may tell the agent to merge a PR. It never merges
 
 ### 5. Say hello
 
-Open an issue, open a PR, or comment `@mirrobot-agent hello`; within about a minute you should see a 👀 reaction, then a reply. The router's run in the Actions tab is the audit trail of every dispatch decision.
+Open an issue, open a PR, or comment `@mirrobot-agent hello`; within about a minute you should see a 👀 reaction, then a reply. Comment dispatches show their decision in the Agent Router run; PR and inline-review events show theirs in their trigger runs.
 
 ---
 
@@ -219,8 +236,13 @@ Full reference with worked examples lives in [docs/configuration.md](docs/config
 | `CONTEXT_FILTER_PATTERNS_JSON` | baked AI-noise defaults | Regex patterns dropping matching posts; **replaces** the defaults |
 | `TRUSTED_AGENT_USERS` | *(empty)* | Extra friendly users beyond collaborators (collaborators already count) |
 | `ELEVATED_REVIEWS_COUNT` | `1` | How many of the agent's own newest reviews are *elevated* (unfiltered memory). Older ones still appear, filtered, in the history block |
-| `CONTENT_PACKS` | *(unset)* | Public content pack sources: skills, plugins, agents, commands, boot-time extensions, see [docs](docs/configuration.md#content_packs) |
+| `SESSION_STATE_KEEP_HISTORY` | *(unset)* | Keep superseded session archives until their 30-day expiry instead of pruning them after a successful resume |
+| `CONTENT_PACKS` | *(unset)* | Public content pack sources: skills, plugins, agents, commands, boot-time extensions and config fragments, see [docs](docs/configuration.md#content_packs) |
+| `OPENSHARE_PASSIVE` | `true` | `false` disables the passive session export, offline snapshot and encrypted archive |
+| `OPENSHARE_SNAPSHOT` | `auto` | Offline snapshot policy: `auto` (only when there is no live share), `always`, `never`; kept 7 days |
+| `OPENSHARE_BUNDLE_URL` | *(released master)* | Override the OpenShare plugin bundle URL; delete it to return to the released master line |
 | `FOREIGN_MENTIONS_ENABLED` / `FOREIGN_MENTIONS_USERS` | `false` / *(empty)* | Cross-repo guest mode, see below |
+| `GUEST_REPO_RULES` | *(unset)* | Ordered `<owner/repo>:deny` or `:allow` rules for guest mode; last match wins, and the platform repo is always denied |
 
 Notes:
 
@@ -232,15 +254,15 @@ Notes:
 
 ## Pause switches
 
-**`AGENT_PAUSED=true`** pauses everything: the router dispatches nothing, the mention poller stays silent, all agent workflows skip with a visible gray "skipped" (manual dispatches included). The two base-branch marker workflows keep running, so open PRs keep their pending merge-blocker status; pausing never makes a PR mergeable.
+**`AGENT_PAUSED=true`** pauses everything: the router dispatches nothing, the mention poller stays silent, every agent lane skips with a visible gray "skipped" (manual agent dispatches included). The two base-branch marker workflows keep running, so open PRs keep their pending merge-blocker status; pausing never makes a PR mergeable.
 
 **`AGENT_PAUSED_PARTS_JSON`** pauses one part at a time:
 
 ```json
-{ "pr-review": true, "bot-reply": false, "compliance-check": false, "issue-analysis": false }
+{ "pr-review": true, "bot-reply": false, "bot-reply-guest": false, "compliance-check": false, "issue-analysis": false }
 ```
 
-Paused parts skip visibly; the router stops dispatching them; missing keys (or the whole variable) mean not paused; malformed JSON fails the run with a visible error. Typical use: quiet just the issue triage during a label migration, or just the reviewer while you rebase a big stack.
+Paused parts skip visibly: the router skips its routes, the PR stub suppresses review dispatches, and the thread, compliance and guest lanes skip their turns; missing keys (or the whole variable) mean not paused; malformed JSON fails the run with a visible error. Typical use: quiet just the issue triage during a label migration, or just the reviewer while you rebase a big stack.
 
 ---
 
@@ -256,30 +278,31 @@ Enable (account mode only): add `notifications` scope to the PAT, set `FOREIGN_M
 
 | Workflow | Trigger | Runs from | What it does |
 |---|---|---|---|
-| **Agent Router** | any comment | main | Parses once, dispatches exactly one target by comment id, one visible run per comment, no fan-out |
-| **PR Review Trigger** | PR events | **PR's base branch** | Zero-secret stub (no checkout, no secrets): decides if a review is wanted, posts the pending merge-blocker status, dispatches PR Review, declined events dispatch nothing |
-| **PR Review** | dispatch only | main | The reviewer: FIRST/FOLLOW-UP protocols, severity-graded findings, a graded PR (severity or value, plus risk), verdicts, footer verification and repair |
-| **Issue Analysis** | issue opened | main | Duplicate hunt, root cause, grades, labels, suggested fix |
-| **Compliance Check** | `/mirrobot-check` | main | End-of-life merge audit; posts the compliance status + report |
-| **Compliance Gate** | PR events | **PR's base branch** | Redundant poster of the pending status; goes red rather than letting a transient error make a PR look mergeable |
-| **Bot Reply on Mention** | dispatch only | main | The general agent: conversations, investigations, on-demand reviews, contributions |
-| **Agent Bootstrap** | dispatch (write access) | main | One-time setup: seeds every variable, prints the secrets checklist; state-silent (logs never reveal state) |
-| **Mention Poller** | dispatch only | main | Cross-repo guest mode entry (see [the worker](tools/mention-worker/README.md)) |
-| **Scrub Fixture Suite** | `.github/` changes | the branch under test | The batteries: security fixtures + prompt structural checks + strict YAML validation (run against the pushed branch's own copy) |
-| **Excerpts Refresh** | Weekly schedule + manual dispatch | Default branch | Rebuilds the landing page's card pool from the agent's real posts and deploys `docs/` to Pages as an artifact |
+| **Agent Router** | comment, discussion comment, new discussion | default branch | Parses once; dispatches compliance for `/mirrobot-check` on a PR and Thread Turn for a genuine mention, one run per match (a compound comment can dispatch both) |
+| **Thread Turn** | issue opened; dispatch from the router, PR stub, and review-comment signal | default branch | One persistent session per thread: triage, first review, delta re-review, mention replies, fixes and merge orders |
+| **PR Review Trigger** | PR opened, ready, reopened, pushed on an `Agent Monitored` PR, review requested from the bot | **PR's base branch** | Zero-secret, no-checkout stub: decides whether a review is wanted, posts the pending merge-blocker status on a non-draft PR, dispatches Thread Turn; a declined event dispatches nothing |
+| **Compliance Gate** | PR opened, ready, reopened, pushed | **PR's base branch** | Zero-secret, no-checkout second poster of the pending status on a non-draft PR; retries, then goes red rather than letting a transient error make a PR look mergeable |
+| **Inline Review Comment Router** | inline review comment created | **PR's merge commit** | Zero-secret, no-checkout signal: dispatches Thread Turn for a genuine mention; on a fork's read-only token it publishes the comment id for the bridge |
+| **Inline Review Comment Bridge** | completion of the router | default branch | Reads the fallback artifact, re-fetches the comment, and dispatches Thread Turn; no checkout |
+| **Compliance Check** | `/mirrobot-check` via the router, or manual dispatch | default branch | End-of-life merge audit; posts the report and `compliance-check` status; a separate verify job on a fresh runner checks the report's footers and exception provenance, and demotes the status if verification fails |
+| **Bot Reply (Guest)** | dispatch from the poller, or manual | default branch | Guest lane: sessions in foreign repositories, account mode only, allowlist-pinned and read-only by default |
+| **Mention Poller** | relayed account notification, or manual dispatch | default branch | Cross-repo ears: re-verifies each notification, then dispatches a guest session (see [the worker](tools/mention-worker/README.md)) |
+| **Agent Bootstrap** | manual dispatch | default branch | One-time setup: seeds the tuning variables it owns and the label palette, prints a secrets checklist; never overwrites, no checkout |
+| **Excerpts Refresh** | weekly schedule, or manual dispatch | default branch | Rebuilds the landing page's card pool from the agent's real posts and deploys `docs/` to Pages as an artifact |
+| **Scrub Fixture Suite** | pushes and PRs touching `.github/scripts`, `.github/prompts`, `.github/actions`, or `.github/workflows`; manual dispatch | the branch under test | The batteries: security fixtures, prompt structural checks, and strict workflow YAML validation |
 
-**The "Runs from" column is the platform's spine:** everything that *thinks* (agents, prompts, scrub, routing) always executes from `main`, on every PR (the fixture suite is the one deliberate exception: it's CI, and it tests whatever copy it runs on). Only the two zero-secret marker/dispatcher workflows execute from the PR's base branch (a GitHub rule for `pull_request[_target]` triggers), and their downstream dispatches always target `main`. Platform updates land on `main`; your integration branch needs no per-batch sync. The one exception to that: auto-load content (AGENTS.md and friends) evolves **on the integration branch** with the work it describes. The full sync doctrine lives in [design.md](docs/design.md#the-update-doctrine).
+**The "Runs from" column is the platform's spine.** Everything that holds secrets or does agent work runs from the default branch (`main` here). Only three agent-path workflows have their execution copy chosen by the PR event, and all three are zero-secret and no-checkout: the two base-branch markers (PR Review Trigger and Compliance Gate) and the merge-commit inline-review signal. Every dispatch they make targets the default branch. The fixture suite is CI: it checks whatever copy it runs on. Platform updates land on `main`; your integration branch needs no per-batch sync. The one exception: auto-load content (AGENTS.md and friends) evolves **on the integration branch** with the work it describes. The full sync doctrine lives in [design.md](docs/design.md#the-update-doctrine).
 
-Per-workflow docs, triggers, knobs, failure meanings, test recipes: [docs/workflows/](docs/workflows/).
+Workflow index with per-workflow triggers, knobs, failure meanings and test recipes: [docs/workflows/overview.md](docs/workflows/overview.md).
 
 ### The life of a pull request
 
-1. **Opened** → stub dispatches PR Review → *first review*: full diff, acknowledgment within its first action, severity-graded findings, a justified verdict
+1. **Opened** → stub dispatches a review turn → *first review*: full diff, acknowledgment within its first action, severity-graded findings, a justified verdict
 2. **New commits** → (with the `Agent Monitored` label) → *follow-up*: incremental diff only, previous feedback re-verified
 3. **Ready to merge** → `/mirrobot-check` → compliance audit → status goes 🟢 (clean, or warnings, read the description) or 🔴 (blocking)
 4. **Merge**: ask the agent and it will merge *after* its own safety review and after reading the compliance description, not merely because the status is green
 
-The review-request button works too: on repos with the platform, requesting a review from the agent's identity triggers an instant review (the same path as a PR that gains the `Agent Monitored` label).
+The review-request button works too: on repos with the platform, requesting a review from the agent's identity triggers a review turn immediately; no label is needed (draft PRs still follow `REVIEW_DRAFT_PRS`).
 
 ### The strategies behind a reply
 
@@ -292,7 +315,7 @@ Mention the agent and it picks its own approach, loading the matching instructio
 Built against real adversarial testing (disguised injection PRs, trojan documentation, malicious agent-config files, symlink escapes, evil merges) and re-verified by CI on every change.
 
 - **No untrusted interpolation**: comment bodies, PR titles, file contents reach shells only as environment variables; a pinned audit proves it
-- **Privileged execution from the default branch only**: the only base-branch workflows are zero-secret, no-checkout markers; a tampered copy of them is powerless by construction
+- **Privileged execution from the default branch**: agent work never runs a PR's copy of a workflow. The two base-branch markers and the merge-commit inline-review signal are zero-secret and no-checkout; any dispatch they make targets the default branch
 - **Workspace scrub, split trust**: auto-loaded files (instruction files, skills, configs) survive only when their bytes match a state a trusted branch shipped at-or-after the fork point; `.github` wiring anchors to main alone; everything else is removed and quarantined, readable as data
 - **Least-privilege identity + dying secrets**: scope-gated tokens, credential leaves masked, config and plugins deleted right after boot
 
@@ -309,18 +332,21 @@ The full threat model, defense by defense, with the known residuals: [docs/secur
 │   │   └── permissions.example.json  # → your OPENCODE_CONFIG_JSON secret
 │   └── requester-context/            # trust-line context (association + roster)
 ├── prompts/
-│   ├── security-brief.md             # read first in every agent session
-│   ├── parts/                        # 30 instruction parts (the prose)
-│   ├── manifests/                    # 14 mode manifests (the assembly order)
-│   ├── skills/                       # on-demand prompt skills (labels, discussions, opinion, reactions)
+│   ├── security-brief.md             # read first in every home session
+│   ├── security-brief-guest.md       # the guest-lane brief
+│   ├── parts/                        # 38 instruction parts (the prose)
+│   ├── manifests/                    # 13 mode manifests (the assembly order)
+│   ├── skills/                       # 5 on-demand prompt skills (labels, discussions,
+│   │                                 #   hierarchy, opinion, reactions)
 │   └── appends/                      # conditional fragments (self-review tone)
-├── scripts/                          # 14 scripts: assembler, scrub, identity
-│                                     # config, discussion fetch, roster, review
-│                                     # kit, mention gauntlet, router, reactions,
-│                                     # share filter, boot cleanup,
-│                                     # + the two CI batteries
-└── workflows/                        # the 10 workflows above
+├── scripts/                          # 25 scripts: assembler, scrub, router, context
+│                                     # engine, review kit, session state/export,
+│                                     # share filter, boot cleanup, the two CI
+│                                     # batteries, and supporting tools;
+│                                     # post/ holds the posting helpers
+└── workflows/                        # the 12 workflows above
 
+mrb3.py                               # MRB3 archive sealer staged into session runs
 minify_json_secret.py                 # JSON → single-line secret string
 ```
 
@@ -335,7 +361,7 @@ bash .github/scripts/prompt-rule-fixtures.sh            # prompt structure green
 bash .github/scripts/scrub-fixtures.sh                  # security fixtures green (add --quick/--only/--parallel for local speed)
 ```
 
-**Contributing:** fork → branch → change → batteries green → PR. Your PR will get the full treatment, automated review and compliance check before merge.
+**Contributing:** fork → branch → change → batteries green → PR. Your PR gets an automated review; run `/mirrobot-check` for the compliance audit before merge.
 
 ---
 
@@ -344,17 +370,17 @@ bash .github/scripts/scrub-fixtures.sh                  # security fixtures gree
 - **[Getting started](docs/getting-started.md)**: the install guide in full detail (identity choice, secrets, branch protection, first hello)
 - **[Design](docs/design.md)**: the execution map, the life of a PR, the trust model, the update doctrine
 - **[Configuration](docs/configuration.md)**: every variable and secret, with examples and interaction rules
-- **[Customization](docs/customization.md)**: prompts, the compliance rule documents, permission profile, renaming the agent
+- **[Customization](docs/customization.md)**: prompts, the compliance rule documents, [the permission profile](docs/customization.md#the-permission-profile), renaming the agent
 - **[Security](docs/security.md)**: the threat model, defense by defense
-- **[Workflows](docs/workflows/)**: one page per workflow
+- **[Workflows](docs/workflows/overview.md)**: the workflow index and per-lane pages
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** / **[STRUCTURE.md](STRUCTURE.md)**: the code-state mirrors (layers, entry points, file inventory); the docs above carry the principles and guides
 
 ### Landing page & badge
 
 Repositories running a Mirrobot deployment can carry the **Ask Mirrobot** badge, linking visitors to the [informational page](https://mirrowel.github.io/Mirrobot-agent/). Two knobs on the badge link:
 
-- [`?bot=`](docs/customization.md#the-informational-page--badge) — your deployment's bot name, so visitors know who to mention back home; comma-separate several if it answers to more than one (`?bot=MyBot,MyBot[bot]`)
-- [`&repo=`](docs/customization.md#the-informational-page--badge) — repoints the page's live-activity strip at the linking repository (`&repo=OWNER/REPO`)
+- [`?bot=`](docs/customization.md#the-informational-page--badge): your deployment's bot name, so visitors know who to mention back home; comma-separate several if it answers to more than one (`?bot=MyBot,MyBot[bot]`)
+- [`&repo=`](docs/customization.md#the-informational-page--badge): repoints the page's live-activity strip at the linking repository (`&repo=OWNER/REPO`)
 
 The page ships in [`docs/`](docs/) and publishes through the [Excerpts Refresh](.github/workflows/excerpts-refresh.yml) workflow as a Pages artifact; its "field notes" cards are dealt at random from a weekly-harvested pool of the agent's real posts ([harvest knobs](docs/workflows/excerpts-refresh.md#knobs-workflow-env-block)).
 

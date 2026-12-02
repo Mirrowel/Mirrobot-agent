@@ -1,6 +1,6 @@
 # cron-probe - the cron canary
 
-Minimal worker with a */2 cron and a one-line scheduled handler. Deployed on
+Minimal worker with a */2 cron and a tiny scheduled handler. Deployed on
 the account since 2026-09-04 as the CANARY for the cron-trigger outage:
 the platform registered schedules but never dispatched them (zero attempts
 in workersInvocationsAdaptive; community reports 922869/928936; docs admit

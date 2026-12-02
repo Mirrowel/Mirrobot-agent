@@ -8,10 +8,12 @@ The single most important fact: **GitHub decides which copy of a workflow file r
 
 | Trigger family | Executes from | Who uses it |
 |---|---|---|
-| `issue_comment`, `issues`, `workflow_dispatch`, `repository_dispatch`, `schedule` | **default branch**, always | Agent Router, Thread Agent, Compliance Check, Mention Poller, Bootstrap |
-| `pull_request_target`, `pull_request` | **the PR's base branch** | PR Review Trigger (stub), Compliance Gate |
+| `issue_comment`, `discussion_comment`, `discussion`, `issues`, `workflow_dispatch`, `workflow_run`, `repository_dispatch`, `schedule` | **default branch**, always | Agent Router, Thread Turn, Compliance Check, Bot Reply (Guest), Mention Poller, Agent Bootstrap, Excerpts Refresh, Inline Review Comment Bridge |
+| `pull_request_target` | **the PR's base branch** | PR Review Trigger (stub), Compliance Gate |
+| `pull_request_review_comment` | **the PR's merge commit** | Inline Review Comment Router (zero-secret signal) |
+| `push`, `pull_request` | **the pushed branch or PR merge ref** | Scrub Fixture Suite (CI only) |
 
-Everything that *thinks* (agent sessions, prompt assembly, the scrub, routing decisions) runs from the default branch on every PR, no exceptions. The two workflows that can execute from a PR's base branch are deliberately the two that hold **zero secrets and no checkout**: a dispatcher (the stub) and a status poster (the gate). Even a tampered copy of either has a bounded ceiling (review-timing control and status noise with a one-hour token) and the stub's dispatch always targets `--ref <default-branch>`, so nothing downstream ever executes attacker-influenced code.
+Everything privileged (agent sessions, prompt assembly, the scrub, the compliance audit) runs from the default branch on every PR. The `pull_request_target` pair is deliberately **zero secrets and no checkout**: a dispatcher (the stub) and a status poster (the gate). The merge-commit signal is also zero secrets and no checkout. Even a tampered copy is bounded: the base-branch pair can control review timing and post status noise with the run's one-hour token; the merge-commit signal can dispatch a turn and name one comment id. None holds a repository secret or checks out PR code, and every honest dispatch targets `--ref <default-branch>`, so no downstream workflow definition executes attacker-influenced code. Their `GITHUB_TOKEN` permissions are equally narrow: the base-branch pair carries `statuses: write` (the stub adds `actions: write`), and the merge-commit signal carries `contents: read` and `actions: write`.
 
 That's also why platform updates land on **main**: the default branch *is* the machine.
 
@@ -20,6 +22,7 @@ That's also why platform updates land on **main**: the default branch *is* the m
 Throughout, "dev" means *your integration branch, whatever it's named*: the branch that carries work ahead of main. The scrub's `AUTOLOAD_BRANCHES` list (in `scrub-workspace.sh`) names the branches whose auto-load content is trusted; set it to your branch names if they differ.
 
 - **Platform changes (anything under `.github/`) go to main first.** Always. A platform change on any other branch is inert for real runs until it reaches main.
+- **The inline review-comment signal needs no branch sync.** It runs from the PR's merge commit, so a PR opened or pushed after the signal landed already carries it; a PR whose merge commit predates it gets the signal after the next push.
 - **The integration branch needs no per-batch sync.** At its next merge into main, agent files (changed only on main's side) auto-merge cleanly.
 - **When it *should* be current** (the stub or gate changed): `git merge main` into it. Merges share commit objects, so those commits dedupe to nothing at the later merge into main. **Never** replicate the same change as separate commits on both branches, copies are the history pollution that shows up in main's log later.
 - **Auto-load content is the exception**: it evolves on the integration branch (see the trust model below).
@@ -33,8 +36,9 @@ Throughout, "dev" means *your integration branch, whatever it's named*: the bran
  @mention / inline review comment ──► Router / signal ──► Thread Agent (same session, delta)
  review requested of the bot ──► stub ──► Thread Agent (delta turn)
  PR ready to merge ──► someone comments /mirrobot-check ──► Router ──► Compliance Check
-                                                                    │ posts compliance status + report
-                                                                    │ BLOCKED / WARNINGS / COMPLIANT
+                                                                     │ posts compliance status + report
+                                                                     │ a separate verify job checks the report
+                                                                     │ BLOCKED / WARNINGS / COMPLIANT
   merge ──► the ruleset requires the green compliance-check status
 ```
 
@@ -53,15 +57,15 @@ Key properties:
 - **A declined review triggers nothing.** The stub's decision and its dispatch are the same act; declined events never spin up a thread turn.
 - **Turns serialize per thread** (concurrency group `thread-<key>`, `cancel-in-progress: false`), so a mention, a push and a review request can never restore the same session concurrently. Late triggers queue; the next turn's timeline covers everything.
 - **Follow-ups are incremental.** The review kit reads the `last_reviewed_sha` marker from the agent's own prior reviews and produces the incremental diff; the timeline carries only what changed since the previous turn. Both the session and the kit's memory hold the agent's previous findings.
-- **Compliance runs once, at the end, on request.** It is a different agent with a different checklist (practices and consistency, not code correctness, that's the reviewer's job).
+- **Compliance runs once, at the end, on request.** It is a different agent with a different checklist (practices and consistency, not code correctness, that's the reviewer's job). After the agent job, a separate verify job on a fresh runner checks the report's footers and exception provenance; a failed verification demotes the `compliance-check` status to failure, so the required check follows the verifier, not just the agent's job.
 
 ## The comment routing flow
 
-Every comment event (`issue_comment[created]`) hits exactly one entrypoint, the **Agent Router**:
+Every comment or discussion event (`issue_comment[created]`, `discussion_comment[created]`, `discussion[created]`) hits exactly one entrypoint, the **Agent Router** (discussions use a sibling job in the same file):
 
 1. Bot-loop guard: comments authored by bots or the agent itself are ignored (prevents self-trigger loops).
 2. The comment body is parsed (quotes and code fences stripped) against the trigger matrix; see [workflows/agent-router.md](workflows/agent-router.md).
-3. Each match dispatches exactly one target workflow with a `commentId` input; targets re-fetch full context from the API by that id (context is never trusted from the event payload).
+3. Each match dispatches one target workflow; targets re-fetch full context from the API by the comment id or discussion number (context is never trusted from the event payload).
 4. Compound comments dispatch all matches: "can you review this and then run compliance" does both.
 
 ## The trust model (split trust)
@@ -70,7 +74,7 @@ The agent loads content from the repository it's pointed at. Some of that conten
 
 | Surface | Trusted from | Rule |
 |---|---|---|
-| **Auto-load files**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, harness rule files, `.claude/`, `.agents/`, `.opencode/`, `.cursor/`, `.windsurf/`, `.devin/` | **main ∪ your integration branch** (the `AUTOLOAD_BRANCHES` list) | A file survives only when its bytes match a state a trust branch shipped **at-or-after that branch's fork point** with the PR (each branch gets its own floor). |
+| **Auto-load files**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, harness rule files, root `opencode.json`/`opencode.jsonc`/`magic-context.jsonc`, `.claude/`, `.agents/`, `.opencode/`, `.cortexkit/`, `.cursor/`, `.windsurf/`, `.devin/` | **main ∪ your integration branch** (the `AUTOLOAD_BRANCHES` list) | A file survives only when its bytes match a state a trust branch shipped **at-or-after that branch's fork point** with the PR (each branch gets its own floor). |
 | **`.github/` platform files** | **main only** | Never removed (the reviewer must see them), but any branch-side change is a taint alarm at maximum scrutiny; content provably synced from post-fork main states downgrades to an explained note. A branch-side change to auto-load content (an added skill, an edited `AGENTS.md`) raises the same alarm, after the scrub has removed it. |
 
 Why the split: auto-load content *describes the code it ships with*: when you evolve your repo's conventions on dev, the AGENTS.md that documents those conventions evolves with it, and it must be trusted there before it merges up. Platform wiring has no such coupling, it executes from main, so main alone vouches for it.
@@ -85,8 +89,8 @@ The scrub also **quarantines** every removed file to `/tmp/scrub-quarantine/` (r
 
 A quality ask ("check this PR out", "is this a good solution?") and a review ask ("review this PR") are different asks, and get different treatments:
 
-- **An opinion** is the default for quality asks: a thread comment (the ack edited into the full reply — one bot comment), findings classified with severity but delivered as prose or as *standalone* inline comments (placement, not review objects), an honest scope note of what was read, run, and skipped. Depth is derived, not picked: the asker's words set the scope, the stakes set the evidence bar claims must meet, deeper work costs one named doubt, and mid-work deepening is bounded by "would this change my answer".
-- **A review** — the full pipeline (kit instruction set, severity-grouped report, verdict, footer markers) — fires only on explicit review intent: the word "review" as a request, a review command, or a review-request event. The automatic PR-review workflow is a different trigger path entirely and is unaffected.
+- **An opinion** is the default for quality asks: a thread comment (the ack edited into the full reply, one bot comment), findings classified with severity but delivered as prose or as *standalone* inline comments (placement, not review objects), an honest scope note of what was read, run, and skipped. Depth is derived, not picked: the asker's words set the scope, the stakes set the evidence bar claims must meet, deeper work costs one named doubt, and mid-work deepening is bounded by "would this change my answer".
+- **A review** (the full pipeline: kit instruction set, severity-grouped report, verdict, footer markers) fires only on explicit review intent: the word "review" as a request or a review-request event. The automatic review turns from PR events are a different trigger path entirely and are unaffected.
 
 The separation is enforced at the artifact level: no amount of diligence converts an opinion into a review, opinions carry no review markers (so FIRST/FOLLOW-UP tracking only ever sees real reviews), and the review protocol's rigor clauses explicitly do not apply to opinions. The rules live in `skills/opinion/body.md`, installed as the `mirrobot-opinion` skill and loaded by both conversational lanes only when a quality ask arrives.
 
@@ -98,7 +102,7 @@ Inline review comments reach the agent through a dedicated signal and bridge: th
 
 ## Grades and labels
 
-One committed file, `.github/labels.txt`, is the whole palette. Agent Bootstrap seeds GitHub labels from it, and before each session the workflow fetches the repository's live labels once and renders exactly those into the prompt, classified by the file. The agent therefore applies only labels that exist, never lists them itself, and never creates one. No file means labeling is off.
+One committed file, `.github/labels.txt`, is the whole palette. Agent Bootstrap seeds GitHub labels from it, and before each thread turn the workflow fetches the repository's live labels once and renders exactly those into the prompt, classified by the file; the review kit carries the same block into a review. The agent therefore applies only labels that exist, never lists them itself, and never creates one. No file means labeling is off.
 
 The palette answers three questions with three grades. Each is mandatory where it applies, and each comes with its reason in the response:
 
@@ -113,6 +117,7 @@ Around the grades:
 - **What the thread is:** `bug`, `enhancement` (a researched proposal), `wish` (a bare idea, issues only), `question`, `documentation`, `chore`, plus the `regression` and `external` flags.
 - **The agent's own conclusions**, prefixed `ai:` because they are its judgment and not a maintainer's: `ai: confirmed`, `ai: plausible`, `ai: recommended`, `ai: discouraged`.
 - **What a blocked thread waits on:** `needs-info`, `needs-repro`, `needs-discussion`.
+- **What resolved the thread:** `already-fixed`, `duplicate`, `invalid`, `as-designed`.
 - **The maintainer's labels**, which the agent never applies or removes: `accepted`, `Priority`, `help wanted`, `good first issue`, `Agent Monitored`.
 
 The agent grades and recommends; it does not decide. A decision (`accepted`, `Priority`) is the maintainer's, nobody's request changes a grade (only evidence does), and the agent may replace only its own grades (`severity:`, `value:`, `risk:`, `ai:`).
@@ -121,11 +126,11 @@ Merging is the maintainers' decision alone. The agent may bring a pull request a
 
 That order ends through the **merge endpoint**, one on-demand instruction set (`/tmp/instructions/merge.md`) that whichever strategy did the work hands off to. In order, each at the final head: the PR's state, the agent's own approving review of that head, fixes until that review approves, the compliance status read and understood, then `gh pr merge --match-head-commit`, never `--admin`. To get that status the agent may start the compliance check through `run-compliance.sh`, the one workflow dispatch it is ever allowed, always from the default branch; performing the check is still never its job. GitHub refusing the merge means "not ready", not "retry harder". The guest lane never merges and never dispatches.
 
-Where it runs: Issue Analysis and a first PR Review grade deliberately, a follow-up review re-checks lightly, Bot Reply may update a grade when a conversation settles one, and guest sessions never label. The rules live in `prompts/skills/labels/`: one body that explains ideas and levels and never names a label (the fixtures check that no prompt part or skill does), delivered **inline** in the lanes that always grade and as an installed **skill** in the lanes where a grade only sometimes comes up. A repository with a different label set therefore works unchanged: the agent maps each idea to the label that carries it there, and states the grade in its response even where no label exists for it.
+Where it runs: issue triage and a first review grade deliberately; a follow-up review re-checks lightly; a mention turn may update a grade when a conversation settles one. Compliance does not label, and guest sessions never label. The rules live in `prompts/skills/labels/`: one body that explains ideas and levels and never names a label (the fixtures check that no prompt part or skill does), delivered **inline** in the lanes that always grade and as an installed **skill** in the lanes where a grade only sometimes comes up. A repository with a different label set therefore works unchanged: the agent maps each idea to the label that carries it there, and states the grade in its response even where no label exists for it.
 
 ## Issue structure
 
-Issues carry relationships: a parent, sub-issues that are pieces of its work, and blocked-by links. They are read once, by `post/issue-hierarchy.sh`, and every lane that builds an issue or PR context appends the resulting `<issue_hierarchy>` block (a PR through the issues it closes), so triage can tell "already a piece of someone's work" from "a new request" without extra calls, and a review can see whether the PR finishes part of a larger effort. Writes go through `post/link-issue.sh` (sub-issue, blocked-by), which keeps GitHub's node ids and mutations inside the script; the `mirrobot-hierarchy` skill teaches when a link is earned, and "related" or "similar" stays prose. The guest lane only reads.
+Issues carry relationships: a parent, sub-issues that are pieces of its work, and blocked-by links. They are read once, by `post/issue-hierarchy.sh`, and the thread turn appends the resulting `<issue_hierarchy>` block to an issue or PR context (a PR through the issues it closes), so triage can tell "already a piece of someone's work" from "a new request" without extra calls, and a review can see whether the PR finishes part of a larger effort. Writes go through `post/link-issue.sh` (sub-issue, blocked-by), which keeps GitHub's node ids and mutations inside the script; the `mirrobot-hierarchy` skill teaches when a link is earned, and "related" or "similar" stays prose. Compliance does not use the block, and the guest lane never writes links.
 
 ## The prompt system
 
@@ -135,7 +140,7 @@ Skills (`prompts/skills/<name>/`) hold content a lane needs only sometimes: one 
 
 The stateful lanes split that prompt by channel. `--system` renders the rule side (mission, severity, protocols, the security brief's role and the thread facts) into a standing-orders file that the lane adds to opencode's `instructions`, so those rules are present on every request and survive compaction; `--user` renders the per-turn data (trigger message, thread context, PR body, changed files, previous report) into the user message. The same per-turn text is written to `/tmp/mirrobot-context/turn.md`, a read-only backup the agent consults only if its context appears lost. The stateless render remains the union of both channels, and the fixtures pin that the split drops no line.
 
-Context stops being environment data once it is inside the prompt. The runner echoes a step's environment into the log before the step runs, so the lanes that assemble in their own step (compliance, PR review) write the large blocks to files and the assembly reads them from there; the conversational lanes clear the large variables from `GITHUB_ENV` right after assembly. Nothing reads them later, and the text lives on in the prompt files and the turn backup.
+Context stops being environment data once it is inside the prompt. The runner echoes a step's environment into the log before the step runs, so the lanes that assemble in their own step (thread turn, compliance) write the large blocks to files and read them back during assembly; compliance also clears the large variables from `GITHUB_ENV` right after assembly. Nothing reads those variables later, and the text lives on in the prompt files and the turn backup.
 
 Full authoring guide: [customization.md](customization.md#prompts).
 
@@ -160,9 +165,9 @@ Cross-repo guest mode adds a third identity context: the *guest*, the same accou
 
 ## Where the batteries live
 
-Every rule in this document that can rot is checked: `.github/scripts/scrub-fixtures.sh` (scrub semantics, routing matrix, workflow contracts, YAML strictness) and `.github/scripts/prompt-rule-fixtures.sh` (machine contracts: assembly render smoke, placeholder-vs-renderer completeness, workflow marker couplings). They run in CI on every change to `.github/**`. If you change behavior, change the check in the same commit; a failing suite after your edit is the system working. Prompt prose itself is deliberately unpinned — editing wording, rules, or formats never breaks CI.
+Every rule in this document that can rot is checked: `.github/scripts/scrub-fixtures.sh` (scrub semantics, routing, label and permission matrices, workflow contracts, YAML strictness) and `.github/scripts/prompt-rule-fixtures.sh` (machine contracts: assembly render smoke, placeholder-vs-renderer completeness, workflow marker couplings, skill delivery). They run in CI on every push or PR that touches `.github/scripts`, `.github/prompts`, `.github/actions`, or `.github/workflows`. If you change behavior, change the check in the same commit; a failing suite after your edit is the system working. Prompt prose itself is deliberately unpinned: editing wording, rules, or formats never breaks CI.
 
-Every agent run also seals an encrypted session artifact (passive, always on) and, when configured, streams live via [OpenShare](https://github.com/Mirrowel/OpenShare) — the sharing lifecycle is part of the run pipeline, not an extra: [security.md](security.md#encrypted-session-sharing).
+Every agent run seals an encrypted session archive by default (`MRB3`; `OPENSHARE_PASSIVE=false` opts out), kept 30 days. After a successful upload that continues the session, the thread's superseded archives are pruned unless `SESSION_STATE_KEEP_HISTORY=true`; a failed upload or a fresh fallback deletes nothing. An offline snapshot is stored separately only when the run has no live share (`OPENSHARE_SNAPSHOT=auto`, the default; `always` and `never` override it), kept 7 days. With the OpenShare secret set, sessions also stream live via [OpenShare](https://github.com/Mirrowel/OpenShare). The sharing lifecycle is part of the run pipeline, not an extra: [security.md](security.md#encrypted-session-sharing).
 
 ## Design axioms
 

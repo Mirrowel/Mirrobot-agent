@@ -8,28 +8,29 @@ If you want to understand *how* the platform works before installing it, read [d
 
 After setup, your repository has an agent that:
 
-- reviews every pull request automatically (and re-reviews on push, if you label the PR `Agent Monitored`),
-- answers questions and takes instructions when mentioned in any issue or PR (`@mirrobot`),
+- reviews every non-draft pull request automatically (and re-reviews on push, if you label the PR `Agent Monitored`),
+- answers questions and takes instructions when mentioned in any issue, PR or discussion (`@mirrobot`),
 - runs a final compliance audit before merge (`/mirrobot-check`) and blocks merging until it passes,
 - triages newly opened issues with duplicate detection and labels,
 - optionally follows you into *other* repositories when you mention it there (cross-repo guest mode, opt-in, see [workflows/mention-poller.md](workflows/mention-poller.md)).
 
 ## Step 0, copy the platform in
 
-Copy this repo's `.github/` directory into your repository, on the default branch. That is the whole platform: workflows, prompts, scripts, and the composite action that assembles everything per run.
+Copy this repo's `.github/` directory and its root `mrb3.py` into your repository, on the default branch. That is the runtime: workflows, prompts, scripts, the composite action that assembles everything per run, and the archive module the session exporter imports.
 
-Two optional companions, each enabling one feature:
+Optional companions:
 
 | Also copy | Enables |
 |---|---|
 | `decrypt_share_link.py` | Decrypting the agent's encrypted session archives locally. Its run browser lists thread/compliance/guest runs grouped by thread and shows the live share first (from the run's annotation, no download), then the raw session family and the stored snapshot page opened straight from disk (`file://`). Paste decrypts on one Enter. It asks before downloading or writing; files land in `sessions/` beside the tool (`--save`/`--open` skip the prompt). Public repos need no token; private ones take one in settings. Its `setup` mode also generates the keypair and sets the `SESSION_ARTIFACT_PUBKEY` secret. |
 | `tools/mention-worker/` | Cross-repo guest mode, the agent answering mentions in repos it's not installed in |
+| `minify_json_secret.py` | Minifying the `OPENCODE_CONFIG_JSON` secret to one line (RFC 8259-strict, with the 48 KB GitHub secret limit checked) |
 
 > Forking the whole repository works too, but don't carry this repo's docs and plans into yours; you only need the paths above.
 
 ## Step 0b, optional: live session sharing (OpenShare)
 
-Every agent run seals an encrypted session archive. That part needs no setup beyond the `SESSION_ARTIFACT_PUBKEY` secret (`python decrypt_share_link.py setup` does it); run resume also uses `SESSION_STATE_KEY`, which you mint once with `openssl rand -hex 64`. A stored offline snapshot is kept only when a run has no live share. To also watch sessions **live** while they run, on your own infrastructure:
+By default, with the `SESSION_ARTIFACT_PUBKEY` secret set, every agent run seals an encrypted session archive (`python decrypt_share_link.py setup` creates the keypair and sets the secret); run resume also uses `SESSION_STATE_KEY`, which you mint once with `openssl rand -hex 64 | gh secret set SESSION_STATE_KEY -R <owner>/<repo>`. By default (`OPENSHARE_SNAPSHOT=auto`), a stored offline snapshot is kept only when a run has no live share. To also watch sessions **live** while they run, on your own infrastructure:
 
 1. Deploy an [OpenShare](https://github.com/Mirrowel/OpenShare) worker (its repo has the deploy guide).
 2. Create your user + a scoped CI token on the worker (reaches only its own shares): with your full token, `POST /api/token {"kind":"scoped"}`.
@@ -46,9 +47,9 @@ The agent speaks to GitHub as exactly one of two shapes. Decide now, because it 
 |---|---|---|
 | What it is | A normal user account you create for the bot | A GitHub App registration |
 | Posts as | `your-bot-name` | `your-bot-name[bot]` |
-| Token | One classic PAT, `public_repo` scope only | Per-run installation tokens minted from the App key |
+| Token | One classic PAT, `public_repo` scope only (`repo` for a private repository) | Per-run installation tokens minted from the App key |
 | Cross-repo mentions | Works (add `notifications` scope when you enable guest mode) | Not supported for guest mode |
-| Effort | Create account, invite as collaborator | Register App, set ~4 permissions, install on the repo |
+| Effort | Create account, invite as collaborator | Register App, grant the six lane permissions, install on the repo |
 
 Either way, the account/App needs **Write** on the repository (direct collaborator invite works; the poller worker setup covers the edge cases).
 
@@ -61,7 +62,7 @@ If you rename anything, read [customization.md](customization.md#renaming-the-ag
 | Secret | What |
 |---|---|
 | `OPENCODE_CONFIG_JSON` | Your complete [OpenCode](https://opencode.ai/docs/config) config (providers, API keys, permissions, `model`) minified to one line. Start from the committed template: `.github/actions/bot-setup/permissions.example.json` |
-| `OPENCODE_MODEL` | Only when your config carries no `model` field: main model in `provider/model` format, e.g. `anthropic/claude-sonnet-4`. When set it overrides the config's `model` |
+| `OPENCODE_MODEL` | Optional. Main model in `provider/model` format, e.g. `anthropic/claude-sonnet-4`. When set it overrides the config's `model`; omit it when the config carries one |
 | `ACCOUNT_GH_TOKEN` *or* `BOT_APP_ID` + `BOT_PRIVATE_KEY` | The identity pair you picked in step 1 |
 
 ```bash
@@ -77,7 +78,7 @@ Every optional secret (the `SESSION_ARTIFACT_PUBKEY` artifact key, `SESSION_STAT
 
 ## Step 2b, optional: skills, plugins and tools (content packs)
 
-The agent runs with opencode's built-ins. To give it skills, a plugin or a CLI, list content pack sources in the `CONTENT_PACKS` variable:
+The agent runs with its own prompt skills plus opencode's built-ins. To add skills, a plugin or a CLI, list content pack sources in the `CONTENT_PACKS` variable:
 
 ```bash
 gh variable set CONTENT_PACKS -R <owner>/<repo> --body "Mirrowel/agent-pack@main"
@@ -85,7 +86,7 @@ gh variable set CONTENT_PACKS -R <owner>/<repo> --body "Mirrowel/agent-pack@main
 
 That public pack is the one this agent is developed against; forks usually point at their own. A repository's own `.opencode/` and `AGENTS.md` need no pack. Private plugins go in a private archive behind a link, listed in the `CONTENT_PACKS_PRIVATE` secret (plus `CONTENT_PACK_TOKEN` when the link needs authentication). Details: [configuration.md](configuration.md#content_packs) and [customization.md](customization.md#content-packs-skills-plugins-extensions).
 
-**Or skip the next step's lookup entirely:** run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow`, needs repo write access). It creates every tuning variable with a safe default and prints the full secrets checklist into the run summary. It never overwrites anything, and its logs can't reveal what exists (see [workflows/agent-bootstrap.md](workflows/agent-bootstrap.md)).
+**Or skip the variable lookup entirely:** run **Agent Bootstrap** once (`Actions → Agent Bootstrap → Run workflow`, needs repo write access). It creates the tuning variables that have a non-empty default and prints the full secrets checklist into the run summary. Variables whose default is empty stay absent, because GitHub rejects empty values and absence already means empty. It never overwrites anything, and its logs can't reveal what exists (see [workflows/agent-bootstrap.md](workflows/agent-bootstrap.md)).
 
 ## Step 3, gate merges (recommended)
 
@@ -95,6 +96,8 @@ For the compliance audit to actually *block* merges, make it a required status c
 2. Require a pull request before merging, and require status checks to pass → search for `compliance-check` → check it.
 3. Two toggles stay off: "Restrict updates" (with an admin-only bypass it deadlocks bot merges entirely) and "Require approval of the most recent reviewable push" (enforced even at zero required approvals: after the bot pushes a fix, its own approval cannot cover its own push, and you cannot approve your own PR).
 
+On a public repository, GitHub blocks `pull_request_target` by default unless an Actions event policy allows it. Both `PR Review Trigger` and `Compliance Gate` run on that event, so allow it under `Settings → Actions → Policies` (or at the organization level). Without that policy, automatic reviews and the pending `compliance-check` status never start.
+
 With that in place you may tell the agent to merge a PR (`@mirrobot-agent merge`). It never merges on its own initiative, and under your order it still works the gate itself: its own approving review at the final head, the compliance status read, then the merge.
 
 ## Step 4, say hello
@@ -103,11 +106,11 @@ Open an issue or PR and write:
 
 > `@mirrobot-agent what does this repository do?`
 
-(The short `@mirrobot` works too; both are stock trigger stems.)
+(The short `@mirrobot` works too; Bootstrap seeds both stock stems.)
 
-Within about a minute you should see a 👀 reaction, then a reply. On a PR, the review chain fires on its own: you'll see `PR Review Trigger` decide, `PR Review` run, and a pending `compliance-check` status appear.
+Within about a minute you should see a 👀 reaction, then a reply. On a PR, the review chain fires on its own: you'll see `PR Review Trigger` decide, `Thread Turn` run, and a pending `compliance-check` status appear.
 
-If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or **PR Review Trigger** ran (PR events) → it dispatched a target → the target ran. Each workflow doc has a "when it goes red" section that names what its failures mean.
+If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or **PR Review Trigger** ran (PR events) → it dispatched **Thread Turn** (or **Compliance Check**) → that workflow ran. Also confirm the Actions event policy from Step 3 allows `pull_request_target`. The workflow pages explain what a failed run means.
 
 ## What's yours vs. what's machinery
 
@@ -122,7 +125,7 @@ If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or
 
 ## Cost expectations
 
-Every agent session is one `opencode run` against your provider. Typical events cost: an issue triage or Q&A reply is a short session; a PR review scales with diff size (the reviewer navigates the diff rather than ingesting it whole); compliance audits are cheap. Each run prints its own token usage (`opencode stats`) into the Actions step summary; check it after a few days and tune `AGENT_MODELS_JSON` if one agent dominates your bill.
+Every agent session is one `opencode run` against your provider. Typical events cost: an issue triage is a fresh session; a Q&A reply on an established thread resumes it and sends only the delta; a PR review scales with diff size (the reviewer navigates the diff rather than ingesting it whole); a compliance audit is one session per PR, and a resumed audit sends only the delta. Each run prints its token totals into the Actions step summary (the compliance and guest lanes also print `opencode stats`); check the summaries after a few days and tune `AGENT_MODELS_JSON` if one agent dominates your bill.
 
 ## Where to go next
 

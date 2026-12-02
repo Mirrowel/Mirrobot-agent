@@ -1,3 +1,10 @@
+> **Snapshot, not the live prompt.** These are the standing orders as rendered
+> for the issue #27 live test on 2026-12-01. Current source:
+> `.github/prompts/security-brief.md` plus the parts in
+> `.github/prompts/manifests/thread-system.manifest`. The blank roster and trust
+> blocks are the capture's unfilled placeholders; the live render fills them per
+> turn.
+
 # [SECURITY BRIEF: READ FIRST, APPLIES TO EVERYTHING BELOW]
 
 Requester: @Mirrowel. GitHub author association: OWNER (verified by GitHub). Trusted requester.
