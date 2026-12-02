@@ -27,6 +27,7 @@ class Check:
     detail: str
     fix: str = ""
     group: str = "general"
+    action: str = ""
 
 
 @dataclass
@@ -89,6 +90,7 @@ def _check_policy(report: Report, config: Config, gh: Gh) -> None:
                 "warn",
                 "no matching policy; GitHub blocks pull_request_target on public repos by default",
                 "Apply the Actions policy from the Repo screen",
+                action="policy",
             )
         )
         return
@@ -107,6 +109,7 @@ def _check_policy(report: Report, config: Config, gh: Gh) -> None:
             detail,
             "Update the policy from the Repo screen",
             group="repository",
+            action="" if ok else "policy",
         )
     )
 
@@ -126,6 +129,17 @@ def _ruleset_ok(ruleset: dict, config: Config) -> tuple[bool, str]:
     missing = [c for c in config.ruleset.required_status_checks if c not in checks]
     if missing:
         return False, f"required status is missing {', '.join(missing)}"
+    if config.ruleset.required_status_integration_id:
+        expected = config.ruleset.required_status_integration_id
+        actual = [
+            item.get("integration_id")
+            for rule in rules
+            if rule.get("type") == "required_status_checks"
+            for item in (rule.get("parameters") or {}).get("required_status_checks") or []
+            if item.get("context") in config.ruleset.required_status_checks
+        ]
+        if any(value != expected for value in actual):
+            return False, f"the required status is not pinned to App {expected}"
     if not has_pull_request:
         return False, "the pull_request rule is missing"
     include = (((ruleset.get("conditions") or {}).get("ref_name")) or {}).get("include") or []
@@ -154,6 +168,7 @@ def _check_ruleset(report: Report, config: Config, gh: Gh) -> None:
                 f"no ruleset named {config.ruleset.name!r}; found: {names}",
                 "Apply the ruleset from the Repo screen or rename it here",
                 group="repository",
+                action="ruleset",
             )
         )
         return
@@ -174,6 +189,7 @@ def _check_ruleset(report: Report, config: Config, gh: Gh) -> None:
             f"{match.get('name')}: {detail}",
             "Update the ruleset from the Repo screen",
             group="repository",
+            action="" if ok else "ruleset",
         )
     )
 
@@ -231,6 +247,7 @@ def _check_labels(report: Report, config: Config, gh: Gh) -> None:
                 f"{len(missing)} missing label(s): {', '.join(missing[:6])}",
                 "Run the bootstrap or seed labels from the Repo screen",
                 group="repository",
+                action="labels",
             )
         )
     elif drift:
@@ -241,6 +258,7 @@ def _check_labels(report: Report, config: Config, gh: Gh) -> None:
                 f"{len(drift)} label(s) differ in color or description: {', '.join(drift[:6])}",
                 "Recreate them or edit the live labels",
                 group="repository",
+                action="labels",
             )
         )
     else:
@@ -337,14 +355,23 @@ def _check_entries(report: Report, config: Config, gh: Gh) -> None:
             report.add(
                 Check(
                     "Identity pair",
-                    "warn",
-                    "both the account token and the App pair are set; Bot Setup prefers one",
-                    "Remove the unused pair",
+                    "ok",
+                    "account and App pair set; account is active, App available for the compliance split",
                     group="identity",
                 )
             )
+        elif app:
+            report.add(Check("Identity pair", "ok", "App identity for every lane", group="identity"))
         else:
-            report.add(Check("Identity pair", "ok", group="identity"))
+            report.add(
+                Check(
+                    "Identity pair",
+                    "warn",
+                    "account only; compliance shares the account identity",
+                    "Set BOT_APP_ID + BOT_PRIVATE_KEY and pin the compliance status to the App",
+                    group="identity",
+                )
+            )
 
     if secrets_listed and "MAGIC_CONTEXT_CONFIG_JSON" not in secret_names:
         try:

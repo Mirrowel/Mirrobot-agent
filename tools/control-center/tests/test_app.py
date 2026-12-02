@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from textual.widgets import Button
+from textual.widgets import Button, Input, TextArea
 
 from control_center.app import ControlCenterApp
 from control_center.config import load_config
@@ -100,5 +100,61 @@ def test_settings_save_preserves_unknown_keys(tmp_path: Path) -> None:
             assert "# keep me" in text
             assert 'UNKNOWN_KEY = "x"' in text
             assert "required_status_checks" in text
+
+    asyncio.run(run())
+
+
+def test_openshare_and_files_tabs(tmp_path: Path) -> None:
+    _write_config(tmp_path)
+    plugins = tmp_path / ".github" / "plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "openshare.ci.EXAMPLE.json").write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "https://your-openshare-worker.example.com": {
+                        "token": "osk_scoped_token_here"
+                    }
+                },
+                "authLogin": "mirrobot",
+                "authPassword": "choose-a-viewer-password",
+                "ttlHours": 2160,
+                "shareMode": "all",
+                "modelLabel": "$Provider/$Model",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".github" / "labels.txt").write_text(
+        "bug|d73a4a|type|agent|Something is wrong\n", encoding="utf-8"
+    )
+    cfg = load_config(tmp_path)
+    gh = Gh(repo="o/r", dry_run=True, runner=FakeRunner())
+    app = ControlCenterApp(cfg, gh)
+
+    async def run() -> None:
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            assert app.query_one("#os-worker", Input)
+            app.query_one("#os-worker", Input).value = "https://share.example.com"
+            app.query_one("#os-token", Input).value = "osk_scoped_real"
+            app.query_one("#os-password", Input).value = "viewer-password"
+            app._save_openshare(False)
+            assert (plugins / "openshare.ci.config.json").exists()
+
+            app.query_one("TabbedContent").active = "files"
+            await pilot.pause()
+            table = app.query_one("#files-table")
+            table.move_cursor(row=0)
+            app.query_one("#file-open", Button).press()
+            await pilot.pause()
+            editor = app.query_one("#file-editor", TextArea)
+            assert "bug|d73a4a" in editor.text
+            editor.text += "wish|0e8a16|kind|agent|A bare idea\n"
+            app.query_one("#file-save", Button).press()
+            await pilot.pause()
+            assert "wish|0e8a16" in (tmp_path / ".github" / "labels.txt").read_text(
+                encoding="utf-8"
+            )
 
     asyncio.run(run())

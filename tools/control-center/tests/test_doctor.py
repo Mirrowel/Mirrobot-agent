@@ -12,6 +12,7 @@ from control_center.doctor import (
     Report,
     _check_entries,
     _check_labels,
+    _check_policy,
     _check_ruleset,
     _check_workflows,
     _policy_allows,
@@ -22,13 +23,14 @@ from control_center.gh import Gh
 
 class Runner:
     def __init__(
-        self, secrets=None, variables=None, labels_ok=True, rulesets=None, secret_fail=False
+        self, secrets=None, variables=None, labels_ok=True, rulesets=None, secret_fail=False, labels=None
     ):
         self.secrets = secrets or []
         self.variables = variables or {}
         self.labels_ok = labels_ok
         self.rulesets = rulesets or []
         self.secret_fail = secret_fail
+        self.labels = labels or []
 
     def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         if "secret" in args and "list" in args:
@@ -49,7 +51,11 @@ class Runner:
         if "label" in args and "list" in args:
             if not self.labels_ok:
                 return subprocess.CompletedProcess(args, 1, stdout="", stderr="forbidden")
-            return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.labels), stderr="")
+        if "api" in args and any("actions/policies" in str(a) for a in args):
+            return subprocess.CompletedProcess(
+                args, 0, stdout=json.dumps({"policies": []}), stderr=""
+            )
         if "api" in args and any(str(a).endswith("/rulesets") for a in args):
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.rulesets), stderr="")
         return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
@@ -190,3 +196,52 @@ def test_invalid_local_source_is_reported(tmp_path: Path) -> None:
     check = next(c for c in report.checks if c.name == "OPENCODE_CONFIG_JSON")
     assert check.status == "warn"
     assert "invalid" in check.detail
+
+
+def test_both_identities_are_ok_for_the_compliance_split(tmp_path: Path) -> None:
+    cfg = Config(repo_root=tmp_path, repo="o/r")
+    gh = Gh(
+        repo="o/r",
+        dry_run=True,
+        runner=Runner(secrets=["ACCOUNT_GH_TOKEN", "BOT_APP_ID", "BOT_PRIVATE_KEY"]),
+    )
+    report = Report()
+    _check_entries(report, cfg, gh)
+    check = next(c for c in report.checks if c.name == "Identity pair")
+    assert check.status == "ok"
+    assert "compliance split" in check.detail
+
+
+def test_doctor_checks_carry_fix_actions(tmp_path: Path) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "labels.txt").write_text(
+        "bug|d73a4a|type|agent|Something is wrong\n", encoding="utf-8"
+    )
+    cfg = Config(repo_root=tmp_path, repo="o/r")
+    gh = Gh(
+        repo="o/r",
+        dry_run=True,
+        runner=Runner(labels=[{"name": "bug", "color": "000000", "description": "old"}]),
+    )
+    report = Report()
+    _check_labels(report, cfg, gh)
+    assert next(c for c in report.checks if c.name == "Label palette").action == "labels"
+    report = Report()
+    _check_policy(report, cfg, gh)
+    assert next(c for c in report.checks if c.name == "Actions policy").action == "policy"
+    report = Report()
+    _check_ruleset(report, cfg, gh)
+    assert next(c for c in report.checks if c.name == "Ruleset").action == "ruleset"
+
+
+def test_ruleset_integration_id_is_checked() -> None:
+    cfg = Config(
+        repo_root=Path("."),
+        repo="o/r",
+        ruleset=RulesetConfig(required_status_integration_id=42),
+    )
+    ruleset = _ruleset(cfg)
+    ruleset["rules"][1]["parameters"]["required_status_checks"][0]["integration_id"] = 42
+    assert _ruleset_ok(ruleset, cfg)[0] is True
+    ruleset["rules"][1]["parameters"]["required_status_checks"][0]["integration_id"] = 7
+    assert _ruleset_ok(ruleset, cfg)[0] is False

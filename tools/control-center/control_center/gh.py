@@ -212,6 +212,26 @@ class Gh:
         )
         return self._record("label", name, "created")
 
+    def label_edit(self, name: str, color: str, description: str) -> Action:
+        """Update one label to the palette values."""
+        if self.dry_run:
+            return self._record("label", name, "would update")
+        self._run(
+            [
+                "label",
+                "edit",
+                name,
+                "--repo",
+                self.repo,
+                "--color",
+                color,
+                "--description",
+                description,
+            ],
+            write=True,
+        )
+        return self._record("label", name, "updated")
+
     def api_write(self, method: str, endpoint: str, payload: Any) -> Action:
         """Write a REST payload with the JSON on stdin."""
         body = json.dumps(payload, separators=(",", ":"))

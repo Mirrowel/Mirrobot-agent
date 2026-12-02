@@ -70,6 +70,7 @@ branches = ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/dev"]
 required_status_checks = ["compliance-check"]
 required_approvals = 0
 bypass_role = 5
+required_status_integration_id = 0
 enforcement = "active"
 
 [variables]
@@ -82,8 +83,10 @@ enforcement = "active"
 - **Secrets**: every secret with its state and source. Values are never displayed.
 - **Variables**: public values, editable one at a time, validated before writing.
 - **Sources**: each file-backed secret, its path and validation state.
-- **Doctor**: the read-only setup checks with a fix hint for every warning or failure.
-- **Repo**: label seeding, the Actions policy, the ruleset and Agent Bootstrap.
+- **Doctor**: the read-only setup checks, each with a fix hint and, where the fix is safe, a **Fix selected** action for the policy, ruleset or label drift.
+- **Repo**: label seeding and drift repair, the Actions policy, the ruleset and Agent Bootstrap.
+- **OpenShare**: the live-sharing editor: worker, scoped token, viewer credentials, TTL, mode, model label, meta, the starter config, the secret and the bundle target.
+- **Files**: the public configuration editor for the label palette, the compliance rule index and documents, and the agent prompt parts and security briefs.
 - **Settings**: the config editor: repository, dry run, every file path, the policy, the ruleset and the variable overrides.
 - **Help**: the documentation map.
 
@@ -95,15 +98,46 @@ enforcement = "active"
 
 **Variables**: the 20 documented variables from `docs/configuration.md`, including `CONTENT_PACKS`, `OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`, `OPENSHARE_BUNDLE_URL`, `GUEST_REPO_RULES`, `BOT_IDENTITIES` and `SESSION_STATE_KEEP_HISTORY`.
 
-**Repository settings**: the `.github/labels.txt` palette (create-if-missing), the Actions event policy, the branch ruleset and the Agent Bootstrap dispatch.
+**Repository settings**: the `.github/labels.txt` palette (create missing labels and repair color/description drift), the Actions event policy, the branch ruleset and the Agent Bootstrap dispatch.
+
+**OpenShare**: `OPENSHARE_CONFIG_JSON`, `OPENSHARE_BUNDLE_URL`, `OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`, and a starter config copied from the committed example.
+
+**Public files**: the label palette, `.github/compliance.toml` and its rule documents, the agent prompt parts and both security briefs.
 
 ## Apply behavior
 
 - Existing live variables are **preserved**. A variable is written only when it is absent or when its name is listed under `[variables]`. This matches Agent Bootstrap's never-overwrite contract.
-- A policy or ruleset that already exists is merged: rules the tool does not manage are kept, while the configured workflows, branches, status checks and bypass role replace the old values.
+- A policy or ruleset that already exists is merged: rules the tool does not manage are kept, while the configured workflows, branches, status checks, bypass role and required-status integration id replace the old values.
+- Labels are created when missing and repaired when the color or description differs; labels outside the palette are left alone.
 - `SESSION_STATE_KEY` is never rotated by a plain apply. It is generated only when absent. To rotate it, use **Generate state key**, a state key file in Settings, or the prompt; keep the old value for the 30-day archive window.
 - A source or palette resolution error stops the apply before the first write; a single failed write later is reported and the remaining groups continue.
 - The TUI apply and Repo buttons ask for confirmation when dry run is off.
+
+## Identities
+
+`ACCOUNT_GH_TOKEN` (account mode) and `BOT_APP_ID` + `BOT_PRIVATE_KEY` (App mode) are alternatives for one identity, but setting both is valid and useful: the account can run the conversational lanes while the App is reserved for the compliance gate. The doctor treats both as a supported split. To make GitHub enforce it, set **Ruleset required status integration id** to the App ID after the compliance verify job is switched to the App token; `0` leaves the required check open to any source.
+
+## OpenShare
+
+The OpenShare screen edits the live plugin config without ever showing the token or viewer password:
+
+- **Worker URL** and **scoped token** (`osk_...`) for the worker from [Mirrowel/OpenShare](https://github.com/Mirrowel/OpenShare); the token reaches only its own shares.
+- **Viewer login/password** gate every share.
+- **TTL hours**, **share mode** (`all`/`manual`), **model label**, **announce on stderr** and the **meta** repo/run/lane labels.
+- **Write starter config** copies `.github/plugins/openshare.ci.EXAMPLE.json` to the gitignored config path; **Save config** writes the file; **Save + set secret** also seals it into `OPENSHARE_CONFIG_JSON`.
+- **Bundle target**: blank uses the released master line; the official dev URL is `raw.githubusercontent.com/Mirrowel/OpenShare/dev/share-plugin/ci/openshare.js`; a custom URL is allowed. Applying it sets or clears `OPENSHARE_BUNDLE_URL`.
+
+Passive archives and snapshots are controlled from Variables (`OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`). The OpenShare admin and proxy configs are operator files; the tool does not read or render them.
+
+## Files
+
+The Files screen edits the public sources that need to stay consistent:
+
+- `.github/labels.txt` is the single label source; after saving, **Repair live labels** updates GitHub.
+- `.github/compliance.toml` names and scopes the rule documents; the screen also lists each rule file for editing, and saving validates that every path exists and stays inside the repository.
+- `.github/prompts/parts/*.md` and the two security briefs are the agent's standing instructions; they are listed for editing and saved as plain text.
+
+Saving writes the local checkout. Commit and push the files to deploy them; the compliance workflow reads them from the default branch.
 
 ## Secret sources
 
@@ -121,7 +155,7 @@ enforcement = "active"
 
 ## Doctor
 
-The doctor checks gh auth, the required workflows, the Actions policy, the ruleset (name, pull_request rule, required check, branches, enforcement), the label palette, every secret source, the identity pair, the Magic Context secret pairing, and every live variable against its catalog validator. It never writes.
+The doctor checks gh auth, the required workflows, the Actions policy, the ruleset (name, pull_request rule, required check, branches, integration id, enforcement), the label palette, every secret source, the identity pair, the Magic Context secret pairing, and every live variable against its catalog validator. It never writes. **Fix selected** applies the policy, ruleset or label repair when the selected check offers one; the other checks link to the screen that owns the value.
 
 ## Safety
 
@@ -135,9 +169,9 @@ The doctor checks gh auth, the required workflows, the Actions policy, the rules
 
 - No per-repository profiles: `--repo` changes the target but the local paths, labels, policy and ruleset still come from the current checkout.
 - No OpenShare keypair generation; use `decrypt_share_link.py setup`.
+- The compliance verify job still posts its status with the account token; the App identity and the ruleset integration id are ready, but switching the job is a separate workflow change.
 - No bootstrap run watch: the Repo screen dispatches it and prints the run URL when `gh` returns it.
-- No doctor fix actions and no label drift fix; both are report-only.
-- No separate config-lint command; Settings validates on save and the doctor checks the live state.
+- No separate config-lint command; Settings and Files validate on save and the doctor checks the live state.
 - The initial refresh and an apply run synchronously; a very slow network can freeze the TUI briefly.
 
 ## Documentation

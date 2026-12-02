@@ -156,7 +156,7 @@ Two things share the word "skill". The **prompt skills** above (`prompts/skills/
 
 ## The identity model
 
-The bot speaks as exactly one identity per installation (a user account (account mode) or a GitHub App bot (app mode)) selected by which secrets exist. Both modes flow through the same machinery.
+Bot Setup uses the account token when present, otherwise the GitHub App installation token (account or app mode). Keeping both pairs is supported: the account stays active for the lanes while the App is available for a compliance-only identity, pinned through the ruleset integration id.
 
 Two separate systems:
 

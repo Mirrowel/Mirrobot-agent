@@ -100,6 +100,7 @@ class RulesetConfig:
     required_status_checks: list[str] = field(default_factory=lambda: ["compliance-check"])
     required_approvals: int = 0
     bypass_role: int = 5
+    required_status_integration_id: int = 0
     enforcement: str = "active"
 
 
@@ -271,6 +272,10 @@ def load_config(root: Path | None = None, config_path: Path | None = None) -> Co
             ruleset_data.get("required_approvals", 0), "ruleset.required_approvals"
         ),
         bypass_role=_integer(ruleset_data.get("bypass_role", 5), "ruleset.bypass_role"),
+        required_status_integration_id=_integer(
+            ruleset_data.get("required_status_integration_id", 0),
+            "ruleset.required_status_integration_id",
+        ),
         enforcement=_string(
             ruleset_data.get("enforcement", ruleset_default.enforcement), "ruleset.enforcement"
         ),
@@ -336,6 +341,7 @@ def _apply_to_doc(doc, config: Config) -> None:
     ruleset["required_status_checks"] = list(config.ruleset.required_status_checks)
     ruleset["required_approvals"] = config.ruleset.required_approvals
     ruleset["bypass_role"] = config.ruleset.bypass_role
+    ruleset["required_status_integration_id"] = config.ruleset.required_status_integration_id
     ruleset["enforcement"] = config.ruleset.enforcement
     doc.pop("values", None)
     if config.variables:

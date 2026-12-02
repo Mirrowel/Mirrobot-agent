@@ -29,7 +29,20 @@ from . import catalog
 from .apply import ApplyResult, apply_all
 from .config import Config, load_config, save_config
 from .doctor import Check, Report, run_doctor
+from .files import EditableFile, FileError, editable_files, read_file, write_file
 from .gh import Gh, GhError
+from .openshare import (
+    BUNDLE_DEV,
+    BUNDLE_MASTER,
+    OpenShareError,
+    OpenShareSettings,
+    bundle_target,
+    describe_bundle,
+    load_settings,
+    save_settings,
+    set_secret,
+    write_starter,
+)
 from .sources import SourceError, resolve, validate
 
 ENFORCEMENT = {"active", "disabled", "evaluate"}
@@ -57,6 +70,8 @@ DataTable { height: 1fr; }
 }
 #prompt-text { height: 10; }
 #cfg-variable-overrides { height: 8; }
+#files-table { height: 12; }
+#file-editor { height: 1fr; }
 Footer { background: $panel; }
 """
 
@@ -197,6 +212,9 @@ class ControlCenterApp(App[None]):
         self.variable_values: dict[str, str] = {}
         self.sources: dict[str, str] = {}
         self._settings_snapshot: dict[str, str] = {}
+        self.files: list[EditableFile] = []
+        self.current_file: EditableFile | None = None
+        self.openshare: OpenShareSettings | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -238,15 +256,65 @@ class ControlCenterApp(App[None]):
                     yield DataTable(id="doctor-table")
                     with Horizontal(classes="actions"):
                         yield Button("Run doctor", id="doctor-run", variant="primary")
+                        yield Button("Fix selected", id="doctor-fix")
             with TabPane("Repo", id="repo"):
                 with Vertical():
                     yield Static(id="repo-status", classes="section")
                     with Horizontal(classes="actions"):
-                        yield Button("Seed labels", id="run-labels")
+                        yield Button("Seed / repair labels", id="run-labels")
                         yield Button("Apply Actions policy", id="run-policy")
                         yield Button("Apply ruleset", id="run-ruleset")
                         yield Button("Run Agent Bootstrap", id="run-bootstrap")
                     yield RichLog(id="repo-log", markup=False)
+            with TabPane("OpenShare", id="openshare"):
+                with VerticalScroll():
+                    yield Static(id="os-status", classes="section")
+                    yield Label("Worker URL")
+                    yield Input(id="os-worker", placeholder="https://openshare.example.com")
+                    yield Label("Scoped token (hidden; leave blank to keep)")
+                    yield Input(id="os-token", password=True)
+                    yield Label("Viewer login")
+                    yield Input(id="os-login")
+                    yield Label("Viewer password (hidden; leave blank to keep)")
+                    yield Input(id="os-password", password=True)
+                    yield Label("TTL hours")
+                    yield Input(id="os-ttl", type="integer")
+                    yield Label("Share mode (all or manual)")
+                    yield Input(id="os-mode")
+                    yield Label("Model label")
+                    yield Input(id="os-model-label")
+                    yield Label("Announce on stderr")
+                    yield Switch(id="os-announce")
+                    yield Label("Meta repo")
+                    yield Input(id="os-meta-repo")
+                    yield Label("Meta run")
+                    yield Input(id="os-meta-run")
+                    yield Label("Meta lane")
+                    yield Input(id="os-meta-lane")
+                    yield Label("Bundle target (blank = released master)")
+                    yield Input(id="os-bundle")
+                    with Horizontal(classes="actions"):
+                        yield Button("Write starter config", id="os-starter")
+                        yield Button("Save config", id="os-save", variant="primary")
+                        yield Button("Save + set secret", id="os-save-secret")
+                        yield Button("Apply bundle target", id="os-bundle-apply")
+                        yield Button("Reload", id="os-refresh")
+                    yield Static(id="os-help", classes="hint")
+            with TabPane("Files", id="files"):
+                with Vertical():
+                    yield Static(
+                        "Edit the public configuration files. Saving writes the local checkout; "
+                        "commit and push to deploy them.",
+                        classes="hint",
+                    )
+                    yield DataTable(id="files-table")
+                    yield Static(id="file-title", classes="section")
+                    yield TextArea(id="file-editor")
+                    with Horizontal(classes="actions"):
+                        yield Button("Open selected", id="file-open", variant="primary")
+                        yield Button("Save file", id="file-save")
+                        yield Button("Reload file", id="file-reload")
+                        yield Button("Repair live labels", id="file-repair-labels")
             with TabPane("Settings", id="settings"):
                 with VerticalScroll():
                     yield Label("Repository")
@@ -285,6 +353,8 @@ class ControlCenterApp(App[None]):
                     yield Input(id="cfg-ruleset-approvals", type="integer")
                     yield Label("Ruleset bypass role id (5 is Repository Admin)")
                     yield Input(id="cfg-ruleset-bypass", type="integer")
+                    yield Label("Ruleset required status integration id (0 = any source; the App ID pins it)")
+                    yield Input(id="cfg-ruleset-integration", type="integer")
                     yield Label("Ruleset enforcement (active, disabled, evaluate)")
                     yield Input(id="cfg-ruleset-enforcement")
                     yield Label("Variable overrides (one NAME=value per line; these are written on apply)")
@@ -308,6 +378,8 @@ class ControlCenterApp(App[None]):
         self.refresh_sources()
         self.refresh_dashboard()
         self.refresh_repo()
+        self.refresh_files()
+        self.refresh_openshare()
         self.refresh_settings()
 
     # Tables ---------------------------------------------------------------
@@ -436,6 +508,7 @@ class ControlCenterApp(App[None]):
             "ruleset_checks": self.query_one("#cfg-ruleset-checks", Input).value,
             "ruleset_approvals": self.query_one("#cfg-ruleset-approvals", Input).value,
             "ruleset_bypass": self.query_one("#cfg-ruleset-bypass", Input).value,
+            "ruleset_integration": self.query_one("#cfg-ruleset-integration", Input).value,
             "ruleset_enforcement": self.query_one("#cfg-ruleset-enforcement", Input).value,
             "overrides": self.query_one("#cfg-variable-overrides", TextArea).text,
         }
@@ -469,6 +542,9 @@ class ControlCenterApp(App[None]):
             self.config.ruleset.required_approvals
         )
         self.query_one("#cfg-ruleset-bypass", Input).value = str(self.config.ruleset.bypass_role)
+        self.query_one("#cfg-ruleset-integration", Input).value = str(
+            self.config.ruleset.required_status_integration_id
+        )
         self.query_one("#cfg-ruleset-enforcement", Input).value = self.config.ruleset.enforcement
         self.query_one("#cfg-variable-overrides", TextArea).text = "\n".join(
             f"{name}={value}" for name, value in self.config.variables.items()
@@ -499,11 +575,12 @@ class ControlCenterApp(App[None]):
         try:
             approvals = int(values["ruleset_approvals"] or "0")
             bypass = int(values["ruleset_bypass"] or "5")
+            integration = int(values["ruleset_integration"] or "0")
         except ValueError:
-            self.notify("approvals and bypass role must be integers", severity="error")
+            self.notify("approvals, bypass role and integration id must be integers", severity="error")
             return
-        if approvals < 0 or bypass < 0:
-            self.notify("approvals and bypass role cannot be negative", severity="error")
+        if approvals < 0 or bypass < 0 or integration < 0:
+            self.notify("approvals, bypass role and integration id cannot be negative", severity="error")
             return
         workflows = _split_list(values["policy_workflows"])
         events = _split_list(values["policy_events"])
@@ -556,6 +633,7 @@ class ControlCenterApp(App[None]):
         self.config.ruleset.required_status_checks = checks
         self.config.ruleset.required_approvals = approvals
         self.config.ruleset.bypass_role = bypass
+        self.config.ruleset.required_status_integration_id = integration
         self.config.ruleset.enforcement = values["ruleset_enforcement"]
         self.config.variables = overrides
         self.config.values.pop("BOT_APP_ID", None)
@@ -591,6 +669,270 @@ class ControlCenterApp(App[None]):
         self.refresh_all()
         self.notify("config reloaded")
 
+    # Files -----------------------------------------------------------------
+    def refresh_files(self) -> None:
+        self.files = editable_files(self.config)
+        table = self._prepare("files-table", ["File", "Kind", "State"])
+        table.clear()
+        for entry in self.files:
+            path = self.config.repo_root / entry.path
+            table.add_row(
+                entry.path,
+                entry.kind,
+                "present" if path.exists() else "missing",
+                key=entry.path,
+            )
+
+    def _find_file(self, path: str) -> EditableFile | None:
+        return next((entry for entry in self.files if entry.path == path), None)
+
+    def _load_file(self, path: str) -> None:
+        entry = self._find_file(path)
+        if entry is None:
+            return
+        try:
+            text = read_file(entry, self.config)
+        except FileError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.current_file = entry
+        self.query_one("#file-title", Static).update(f"{entry.title}  ({entry.path})")
+        self.query_one("#file-editor", TextArea).text = text
+        self.query_one("#file-editor", TextArea).focus()
+
+    def _save_current_file(self) -> None:
+        if self.current_file is None:
+            self.notify("open a file first", severity="warning")
+            return
+        entry = self.current_file
+        try:
+            path = write_file(entry, self.query_one("#file-editor", TextArea).text, self.config)
+        except FileError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.notify(f"saved {path.name}")
+        self.refresh_files()
+        if entry.kind == "labels":
+            self.notify("saved the palette; use Repair live labels to update GitHub")
+
+    def _reload_current_file(self) -> None:
+        if self.current_file is None:
+            self.notify("open a file first", severity="warning")
+            return
+        self._load_file(self.current_file.path)
+
+    def _repair_labels(self) -> None:
+        from .apply import apply_labels
+
+        try:
+            result = apply_labels(self.config, self.gh, repair=True)
+        except Exception as exc:  # noqa: BLE001 - never kill the TUI
+            self.notify(f"label repair failed: {exc}", severity="error")
+            return
+        self._log_result(result)
+        self.notify("label repair finished")
+
+    # OpenShare -------------------------------------------------------------
+    def refresh_openshare(self) -> None:
+        try:
+            settings = load_settings(self.config)
+        except OpenShareError as exc:
+            self.openshare = None
+            self.query_one("#os-status", Static).update(f"OpenShare config error: {exc}")
+            return
+        self.openshare = settings
+        self.query_one("#os-worker", Input).value = settings.worker_url
+        self.query_one("#os-login", Input).value = settings.auth_login
+        token = self.query_one("#os-token", Input)
+        token.value = ""
+        token.placeholder = (
+            "set (leave blank to keep)" if settings.token and settings.token != "osk_scoped_token_here" else "required"
+        )
+        password = self.query_one("#os-password", Input)
+        password.value = ""
+        password.placeholder = (
+            "set (leave blank to keep)"
+            if settings.auth_password and settings.auth_password != "choose-a-viewer-password"
+            else "required"
+        )
+        self.query_one("#os-ttl", Input).value = str(settings.ttl_hours)
+        self.query_one("#os-mode", Input).value = settings.share_mode
+        self.query_one("#os-model-label", Input).value = settings.model_label
+        self.query_one("#os-announce", Switch).value = settings.announce_stderr
+        self.query_one("#os-meta-repo", Input).value = settings.meta.get("repo", "")
+        self.query_one("#os-meta-run", Input).value = settings.meta.get("run", "")
+        self.query_one("#os-meta-lane", Input).value = settings.meta.get("lane", "")
+        bundle = self.variable_values.get("OPENSHARE_BUNDLE_URL", "")
+        self.query_one("#os-bundle", Input).value = bundle
+        secret_state = "set" if "OPENSHARE_CONFIG_JSON" in self.secret_names else "missing"
+        status = (
+            f"Config file: {self.config.resolve_path(self.config.paths.openshare)}\n"
+            f"Source: {'live file' if settings.exists else 'committed example (not saved yet)'}\n"
+            f"Secret: {secret_state}    Bundle: {describe_bundle(bundle or None)}"
+        )
+        self.query_one("#os-status", Static).update(status)
+        self.query_one("#os-help", Static).update(
+            "OpenShare streams every session to a worker. The scoped token (osk_) reaches only "
+            "its own shares; the viewer login and password gate every page. The committed "
+            ".github/plugins/openshare.ci.EXAMPLE.json is the template; the filled config is "
+            "gitignored and sealed into OPENSHARE_CONFIG_JSON. Bundle: blank uses the released "
+            "master line; the official dev URL tracks the dev branch. Passive archives and "
+            "snapshots are controlled by OPENSHARE_PASSIVE and OPENSHARE_SNAPSHOT in Variables."
+        )
+
+    def _openshare_settings(self) -> OpenShareSettings:
+        current = self.openshare or OpenShareSettings()
+        try:
+            ttl = int(self.query_one("#os-ttl", Input).value or "2160")
+        except ValueError as exc:
+            raise OpenShareError("ttlHours must be an integer") from exc
+        token = self.query_one("#os-token", Input).value.strip() or current.token
+        password = self.query_one("#os-password", Input).value.strip() or current.auth_password
+        return OpenShareSettings(
+            worker_url=self.query_one("#os-worker", Input).value.strip(),
+            token=token,
+            auth_login=self.query_one("#os-login", Input).value.strip() or current.auth_login,
+            auth_password=password,
+            ttl_hours=ttl,
+            share_mode=self.query_one("#os-mode", Input).value.strip() or "all",
+            model_label=self.query_one("#os-model-label", Input).value.strip() or "$Provider/$Model",
+            announce_stderr=self.query_one("#os-announce", Switch).value,
+            meta={
+                "repo": self.query_one("#os-meta-repo", Input).value.strip(),
+                "run": self.query_one("#os-meta-run", Input).value.strip(),
+                "lane": self.query_one("#os-meta-lane", Input).value.strip(),
+            },
+            raw=current.raw,
+            exists=current.exists,
+        )
+
+    def _save_openshare(self, with_secret: bool) -> None:
+        try:
+            settings = self._openshare_settings()
+            path, minified = save_settings(self.config, settings)
+        except (OpenShareError, ValueError) as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.notify(f"saved {path.name}")
+        self.refresh_openshare()
+        if not with_secret:
+            return
+        if not self.gh.dry_run:
+            self.push_screen(
+                Confirm(
+                    f"Set OPENSHARE_CONFIG_JSON on {self.config.repo} from the saved config?",
+                    "Set secret",
+                ),
+                lambda ok: self._set_openshare_secret(minified) if ok else None,
+            )
+            return
+        self._set_openshare_secret(minified)
+
+    def _set_openshare_secret(self, minified: str) -> None:
+        try:
+            action = set_secret(self.gh, minified)
+        except GhError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self._log_result(ApplyResult(actions=[action]))
+        self.notify("OPENSHARE_CONFIG_JSON set")
+        self.refresh_secrets()
+
+    def _starter_openshare(self) -> None:
+        path = self.config.resolve_path(self.config.paths.openshare)
+        if path.exists():
+            self.push_screen(
+                Confirm(f"Overwrite {path.name} with the example?", "Overwrite"),
+                lambda ok: self._write_starter() if ok else None,
+            )
+            return
+        self._write_starter()
+
+    def _write_starter(self) -> None:
+        try:
+            path = write_starter(self.config)
+        except OpenShareError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.notify(f"wrote starter config {path.name}")
+        self.refresh_openshare()
+
+    def _apply_bundle(self) -> None:
+        value = self.query_one("#os-bundle", Input).value.strip()
+        mode = (
+            "master"
+            if not value or value == BUNDLE_MASTER
+            else "dev"
+            if value == BUNDLE_DEV
+            else "custom"
+        )
+
+        def run(ok: bool | None = None) -> None:
+            if ok is False:
+                return
+            try:
+                action = bundle_target(self.gh, mode, value)
+            except (OpenShareError, GhError) as exc:
+                self.notify(str(exc), severity="error")
+                return
+            if action is not None:
+                self._log_result(ApplyResult(actions=[action]))
+            self.refresh_variables()
+            self.refresh_openshare()
+            self.notify("bundle target updated" if action else "bundle target already at the released default")
+
+        if self.gh.dry_run:
+            run(True)
+        else:
+            self.push_screen(Confirm(f"Apply the OpenShare bundle target to {self.config.repo}?"), run)
+
+    def _fix_doctor(self) -> None:
+        if self.report is None:
+            self.notify("run the doctor first", severity="warning")
+            return
+        key = self._selected_key("doctor-table")
+        if not key:
+            self.notify("select a doctor row", severity="warning")
+            return
+        try:
+            index = int(key.split(":", 1)[0])
+            check = self.report.checks[index]
+        except (ValueError, IndexError):
+            self.notify("select a doctor row", severity="warning")
+            return
+        if not check.action:
+            self.notify(f"{check.name}: no automated fix", severity="warning")
+            return
+
+        def run(ok: bool | None = None) -> None:
+            if ok is False:
+                return
+            self._run_doctor_fix(check.action)
+
+        if self.gh.dry_run:
+            run(True)
+        else:
+            self.push_screen(Confirm(f"Apply the {check.action} fix for {check.name}?"), run)
+
+    def _run_doctor_fix(self, action: str) -> None:
+        from .apply import apply_labels, apply_policy, apply_ruleset
+
+        try:
+            if action == "policy":
+                result = apply_policy(self.config, self.gh)
+            elif action == "ruleset":
+                result = apply_ruleset(self.config, self.gh)
+            elif action == "labels":
+                result = apply_labels(self.config, self.gh, repair=True)
+            else:
+                self.notify(f"unknown fix {action}", severity="warning")
+                return
+        except Exception as exc:  # noqa: BLE001 - never kill the TUI
+            self.notify(f"{action} fix failed: {exc}", severity="error")
+            return
+        self._log_result(result)
+        self.action_doctor()
+
     # Events ---------------------------------------------------------------
     def _selected_key(self, table_id: str) -> str:
         table = self.query_one(f"#{table_id}", DataTable)
@@ -607,6 +949,8 @@ class ControlCenterApp(App[None]):
             self._prompt_secret(str(event.row_key.value or ""))
         elif event.data_table.id == "variables-table":
             self._edit_variable(str(event.row_key.value or ""))
+        elif event.data_table.id == "files-table":
+            self._load_file(str(event.row_key.value or ""))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
@@ -620,6 +964,8 @@ class ControlCenterApp(App[None]):
             self._reset_variable(self._selected_key("variables-table"))
         elif button == "doctor-run" or button == "secret-doctor":
             self.action_doctor()
+        elif button == "doctor-fix":
+            self._fix_doctor()
         elif button == "run-labels":
             self._run_repo("labels")
         elif button == "run-policy":
@@ -635,6 +981,25 @@ class ControlCenterApp(App[None]):
         elif button == "cfg-gen-state":
             self.prompt_values["SESSION_STATE_KEY"] = secrets.token_hex(64)
             self.notify("a new state key is staged; apply the secret deliberately")
+        elif button == "file-open":
+            self._load_file(self._selected_key("files-table"))
+        elif button == "file-save":
+            self._save_current_file()
+        elif button == "file-reload":
+            self._reload_current_file()
+        elif button == "file-repair-labels":
+            self._repair_labels()
+        elif button == "os-starter":
+            self._starter_openshare()
+        elif button == "os-save":
+            self._save_openshare(False)
+        elif button == "os-save-secret":
+            self._save_openshare(True)
+        elif button == "os-bundle-apply":
+            self._apply_bundle()
+        elif button == "os-refresh":
+            self.refresh_openshare()
+            self.notify("OpenShare config reloaded")
 
     def action_refresh(self) -> None:
         self.refresh_all()
@@ -801,7 +1166,7 @@ class ControlCenterApp(App[None]):
             self._run_repo_now(what)
             return
         labels = {
-            "labels": "Seed the missing labels",
+            "labels": "Seed missing labels and repair drift",
             "policy": "Replace the Actions policy",
             "ruleset": "Update the branch ruleset",
             "bootstrap": "Dispatch Agent Bootstrap",
@@ -816,7 +1181,7 @@ class ControlCenterApp(App[None]):
 
         try:
             if what == "labels":
-                result = apply_labels(self.config, self.gh)
+                result = apply_labels(self.config, self.gh, repair=True)
             elif what == "policy":
                 result = apply_policy(self.config, self.gh)
             elif what == "ruleset":

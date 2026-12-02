@@ -292,7 +292,7 @@ Not a variable. One committed file, `.github/labels.txt`, one line per label (`n
 
 ## Secrets
 
-`Settings → Secrets and variables → Actions → Secrets`. Minimal set: `OPENCODE_CONFIG_JSON` (carrying a `model` field, or with the separate `OPENCODE_MODEL` below) + one identity pair.
+`Settings → Secrets and variables → Actions → Secrets`. Minimal set: `OPENCODE_CONFIG_JSON` (carrying a `model` field, or with the separate `OPENCODE_MODEL` below) + at least one identity pair.
 
 ### `OPENCODE_MODEL`
 Main model, `provider/model` (e.g. `anthropic/claude-sonnet-4`). Optional when your config carries a `model` field; when set it overrides that field. Per-agent overrides (above) beat this.
@@ -325,7 +325,7 @@ Private archive links for content packs, in the same format as [`CONTENT_PACKS`]
 gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when prompted
 ```
 
-### Identity pair, exactly one of:
+### Identity pair, at least one of:
 
 | | Secret(s) | Notes |
 |---|---|---|
@@ -333,6 +333,8 @@ gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when pr
 | **App mode** | `BOT_APP_ID` + `BOT_PRIVATE_KEY` | Full PEM contents including BEGIN/END lines. App permissions: Contents read/write, Issues read/write, Pull requests read/write, Discussions read/write, Commit statuses read/write, Actions read/write; Variables: write if you want Bootstrap to seed via the App. |
 
 Present account token → account mode; else App pair → app mode; else workflows fail with a clear error.
+
+Both may be set. Bot Setup keeps the account active and ignores the App pair, so this is a supported split: the account runs the conversational lanes while the App is reserved for the compliance gate. Add the App's full `name[bot]` login to `BOT_IDENTITIES`; switch the compliance verify job to the App installation token; then set the ruleset required status integration id to the App ID so only that App can satisfy `compliance-check`. The control center exposes the integration id field and reports the split as valid.
 
 ### `SESSION_ARTIFACT_PUBKEY` (optional)
 RSA **public** key (PEM) sealing the session archive, the snapshot artifact and the summary blob. The current format (`MRB3`) compresses the payload with xz, encrypts it once with AES-256-CBC + HMAC-SHA256, and wraps the content key for the operator (RSA-OAEP); the same file carries a second wrap for the workflow under `SESSION_STATE_KEY`. Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` generates the pair, offers to set the secret through `gh`, prints the manual steps otherwise, and keeps the private key local. The archive is authenticated before decryption, so a modified file or a wrong key fails instead of producing partial JSON. See [security.md](security.md#encrypted-session-sharing).

@@ -188,8 +188,8 @@ def _parse_palette(path: Path) -> list[tuple[str, str, str]]:
     return rows
 
 
-def apply_labels(config: Config, gh: Gh) -> ApplyResult:
-    """Create the missing labels from .github/labels.txt."""
+def apply_labels(config: Config, gh: Gh, *, repair: bool = True) -> ApplyResult:
+    """Create missing labels and repair drift from .github/labels.txt."""
     result = ApplyResult()
     palette = config.repo_root / ".github" / "labels.txt"
     if not palette.exists():
@@ -201,16 +201,30 @@ def apply_labels(config: Config, gh: Gh) -> ApplyResult:
         result.errors.append(str(exc))
         return result
     try:
-        live = {item.get("name") for item in gh.label_list()}
+        live = {item.get("name"): item for item in gh.label_list()}
     except GhError as exc:
         result.errors.append(f"cannot list labels: {exc}")
         return result
     for name, color, description in wanted:
-        if name in live:
+        if name not in live:
+            try:
+                result.actions.append(gh.label_create(name, color, description))
+            except GhError as exc:
+                result.errors.append(f"{name}: {exc}")
+            continue
+        current = live[name]
+        drift = (
+            str(current.get("color", "")).lower() != color.lower()
+            or str(current.get("description", "")) != description
+        )
+        if not drift:
             result.skipped.append(f"{name}: exists")
             continue
+        if not repair:
+            result.skipped.append(f"{name}: drift")
+            continue
         try:
-            result.actions.append(gh.label_create(name, color, description))
+            result.actions.append(gh.label_edit(name, color, description))
         except GhError as exc:
             result.errors.append(f"{name}: {exc}")
     return result
@@ -320,7 +334,12 @@ def _ruleset_payload(config: Config) -> dict:
                     "strict_required_status_checks_policy": True,
                     "do_not_enforce_on_create": False,
                     "required_status_checks": [
-                        {"context": c} for c in config.ruleset.required_status_checks
+                        (
+                            {"context": c, "integration_id": config.ruleset.required_status_integration_id}
+                            if config.ruleset.required_status_integration_id
+                            else {"context": c}
+                        )
+                        for c in config.ruleset.required_status_checks
                     ],
                 },
             },
@@ -456,7 +475,7 @@ def apply_all(
         result.skipped.extend(part.skipped)
         result.errors.extend(part.errors)
     if include_labels:
-        part = apply_labels(config, gh)
+        part = apply_labels(config, gh, repair=True)
         result.extend(part.actions)
         result.skipped.extend(part.skipped)
         result.errors.extend(part.errors)

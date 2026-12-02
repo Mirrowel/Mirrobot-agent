@@ -11,6 +11,7 @@ from control_center.apply import (
     _merge_policy,
     _merge_ruleset,
     apply_all,
+    apply_labels,
     apply_secrets,
     apply_variables,
 )
@@ -19,9 +20,15 @@ from control_center.gh import Gh
 
 
 class Runner:
-    def __init__(self, secrets: list[str] | None = None, variables: dict[str, str] | None = None):
+    def __init__(
+        self,
+        secrets: list[str] | None = None,
+        variables: dict[str, str] | None = None,
+        labels: list[dict[str, str]] | None = None,
+    ):
         self.secrets = secrets or []
         self.variables = variables or {}
+        self.labels = labels or []
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -34,7 +41,7 @@ class Runner:
                 [{"name": name, "value": value, "updatedAt": "now"} for name, value in self.variables.items()]
             )
         elif "label" in args and "list" in args:
-            out = json.dumps([])
+            out = json.dumps(self.labels)
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
 
     def writes(self, kind: str, name: str) -> list[list[str]]:
@@ -227,3 +234,19 @@ def test_unseeded_literal_is_not_written(tmp_path: Path) -> None:
     apply_variables(cfg, gh)
     assert runner.writes("variable", "OPENSHARE_SNAPSHOT") == []
     assert runner.writes("variable", "REVIEW_DRAFT_PRS") == []
+
+
+def test_label_repair_updates_drift(tmp_path: Path) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "labels.txt").write_text(
+        "bug|d73a4a|type|agent|Something is wrong\n", encoding="utf-8"
+    )
+    runner = Runner(labels=[{"name": "bug", "color": "000000", "description": "old"}])
+    gh = Gh(repo="o/r", dry_run=False, runner=runner)
+    cfg = Config(repo_root=tmp_path, repo="o/r", dry_run=False)
+    result = apply_labels(cfg, gh, repair=True)
+    assert not result.errors
+    assert any(
+        call["args"][:3] == ["gh", "label", "edit"] and "bug" in call["args"]
+        for call in runner.calls
+    )
