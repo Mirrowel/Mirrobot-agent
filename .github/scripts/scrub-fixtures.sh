@@ -3914,6 +3914,8 @@ JSON
     check "summary: $wf carries a run-name" yes \
       "$(grep -q '^run-name:' "$SCRIPT_DIR/../workflows/$wf.yml" && echo yes || echo no)"
   done
+  bad_names=$(grep -lE "^run-name: [^\"'|>].* #" "$SCRIPT_DIR"/../workflows/*.yml 2>/dev/null || true)
+  check "run-name: no unquoted comment truncates the title" "" "$bad_names"
   check "router: every dispatch captures the spawned run URL" 4 \
     "$(grep -c 'actions/runs/\[0-9\]' "$SCRIPT_DIR/../workflows/agent-router.yml")"
   check "router: summary rows for both routes" 2 \
