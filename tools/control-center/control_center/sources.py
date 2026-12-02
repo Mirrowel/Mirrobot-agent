@@ -121,6 +121,7 @@ def _path_for(entry: Entry, config: Config) -> Path:
         "MAGIC_CONTEXT_CONFIG_JSON": config.paths.magic_context,
         "OPENSHARE_CONFIG_JSON": config.paths.openshare,
         "ACCOUNT_GH_TOKEN": config.paths.bot_token,
+        "BOT_PRIVATE_KEY": config.paths.bot_private_key,
         "SESSION_ARTIFACT_PUBKEY": config.paths.artifact_pubkey,
         "SESSION_STATE_KEY": config.paths.state_key,
     }
@@ -236,12 +237,18 @@ def resolve(
 
     if source == "prompt":
         if prompt_value is None:
+            prompt_value = config.values.get(entry.name)
+        if prompt_value is None:
             raise SourceError(f"{entry.name}: a value is required")
         value = prompt_value.strip()
         warnings = validate(entry, value)
-        return Resolved(entry, value, "prompt", warnings)
+        return Resolved(entry, value, "prompt/config", warnings)
 
     if source == "generate":
+        if prompt_value is not None and prompt_value.strip():
+            value = prompt_value.strip()
+            warnings = validate(entry, value)
+            return Resolved(entry, value, "prompt/staged", warnings)
         if entry.name == "SESSION_STATE_KEY":
             value = secrets.token_hex(64)
         else:

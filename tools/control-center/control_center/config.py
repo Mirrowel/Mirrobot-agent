@@ -29,6 +29,7 @@ class Paths:
     magic_context: str = "magic_context.config.jsonc"
     openshare: str = ".github/plugins/openshare.ci.config.json"
     bot_token: str = "token.txt"
+    bot_private_key: str = ""
     artifact_pubkey: str = ""
     state_key: str = ""
 
@@ -73,6 +74,7 @@ class Config:
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     ruleset: RulesetConfig = field(default_factory=RulesetConfig)
     variables: dict[str, str] = field(default_factory=dict)
+    values: dict[str, str] = field(default_factory=dict)
     config_path: Path | None = None
 
     def resolve_path(self, value: str) -> Path:
@@ -169,6 +171,7 @@ def load_config(root: Path | None = None, config_path: Path | None = None) -> Co
     )
     flags = data.get("flags", {})
     variables = {str(k): str(v) for k, v in data.get("variables", {}).items()}
+    values = {str(k): str(v) for k, v in data.get("values", {}).items()}
 
     return Config(
         repo_root=repo_root,
@@ -178,8 +181,72 @@ def load_config(root: Path | None = None, config_path: Path | None = None) -> Co
         policy=policy,
         ruleset=ruleset,
         variables=variables,
+        values=values,
         config_path=path if path.exists() else None,
     )
+
+
+def _quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def render_config(config: Config) -> str:
+    """Render the config as TOML without a writer dependency."""
+    lines: list[str] = [
+        "# Mirrobot control center configuration.",
+        "# This file holds paths and public values only. Secret values stay in the files.",
+        "",
+        "[repo]",
+        f"name = {_quote(config.repo)}",
+        "",
+        "[flags]",
+        f"dry_run = {'true' if config.dry_run else 'false'}",
+        "",
+        "[paths]",
+        f"custom_providers = {_quote(config.paths.custom_providers)}",
+        f"magic_context = {_quote(config.paths.magic_context)}",
+        f"openshare = {_quote(config.paths.openshare)}",
+        f"bot_token = {_quote(config.paths.bot_token)}",
+        f"bot_private_key = {_quote(config.paths.bot_private_key)}",
+        f"artifact_pubkey = {_quote(config.paths.artifact_pubkey)}",
+        f"state_key = {_quote(config.paths.state_key)}",
+        "",
+        "[policy]",
+        f"name = {_quote(config.policy.name)}",
+        "workflows = [",
+        *[f"  {_quote(w)}," for w in config.policy.workflows],
+        "]",
+        "allowed_events = [",
+        *[f"  {_quote(e)}," for e in config.policy.allowed_events],
+        "]",
+        f"enforcement = {_quote(config.policy.enforcement)}",
+        "",
+        "[ruleset]",
+        f"name = {_quote(config.ruleset.name)}",
+        "branches = [",
+        *[f"  {_quote(b)}," for b in config.ruleset.branches],
+        "]",
+        "required_status_checks = [",
+        *[f"  {_quote(c)}," for c in config.ruleset.required_status_checks],
+        "]",
+        f"required_approvals = {config.ruleset.required_approvals}",
+        f"bypass_role = {config.ruleset.bypass_role}",
+        f"enforcement = {_quote(config.ruleset.enforcement)}",
+        "",
+    ]
+    if config.values:
+        lines += ["[values]", *[f"{k} = {_quote(v)}" for k, v in config.values.items()], ""]
+    if config.variables:
+        lines += ["[variables]", *[f"{k} = {_quote(v)}" for k, v in config.variables.items()], ""]
+    return "\n".join(lines)
+
+
+def save_config(config: Config, path: Path | None = None) -> Path:
+    """Write control-center.toml and return its path."""
+    target = path or config.config_path or (config.repo_root / CONFIG_NAME)
+    target.write_text(render_config(config), encoding="utf-8")
+    config.config_path = target
+    return target
 
 
 def ensure_config(root: Path | None = None) -> Path:

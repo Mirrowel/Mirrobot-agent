@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 from typing import Iterable
 
@@ -19,13 +20,14 @@ from textual.widgets import (
     Label,
     RichLog,
     Static,
+    Switch,
     TabbedContent,
     TabPane,
 )
 
 from . import catalog
 from .apply import ApplyResult, apply_all
-from .config import Config
+from .config import Config, load_config, save_config
 from .doctor import Check, Report, run_doctor
 from .gh import Gh, GhError
 from .sources import SourceError, resolve
@@ -173,6 +175,32 @@ class ControlCenterApp(App[None]):
                         yield Button("Apply ruleset", id="run-ruleset")
                         yield Button("Run Agent Bootstrap", id="run-bootstrap")
                     yield RichLog(id="repo-log", markup=False)
+            with TabPane("Settings", id="settings"):
+                with VerticalScroll():
+                    yield Label("Repository")
+                    yield Input(id="cfg-repo", placeholder="owner/repo")
+                    yield Label("Dry run (on means nothing is written)")
+                    yield Switch(value=True, id="cfg-dry")
+                    yield Label("OpenCode config file")
+                    yield Input(id="cfg-custom", placeholder="custom_providers.json")
+                    yield Label("Magic Context config file")
+                    yield Input(id="cfg-magic", placeholder="magic_context.config.jsonc")
+                    yield Label("OpenShare config file")
+                    yield Input(id="cfg-openshare", placeholder=".github/plugins/openshare.ci.config.json")
+                    yield Label("Bot token file")
+                    yield Input(id="cfg-token", placeholder="token.txt")
+                    yield Label("App ID (stored in this config, not a secret file)")
+                    yield Input(id="cfg-app-id", placeholder="123456")
+                    yield Label("App private key file")
+                    yield Input(id="cfg-bot-private", placeholder="path/to/app.private-key.pem")
+                    yield Label("Session artifact public key file")
+                    yield Input(id="cfg-artifact-pub", placeholder="path/to/public.pem")
+                    yield Label("State key file")
+                    yield Input(id="cfg-state-key", placeholder="path/to/state.key")
+                    with Horizontal(classes="actions"):
+                        yield Button("Save config", id="save-settings", variant="primary")
+                        yield Button("Reload config", id="cfg-reload")
+                        yield Button("Generate state key", id="cfg-gen-state")
             with TabPane("Help", id="help"):
                 with VerticalScroll():
                     yield Static(id="help-body", classes="section")
@@ -188,6 +216,7 @@ class ControlCenterApp(App[None]):
         self.refresh_sources()
         self.refresh_dashboard()
         self.refresh_repo()
+        self.refresh_settings()
 
     # Tables ---------------------------------------------------------------
     def _prepare(self, table_id: str, columns: list[str]) -> DataTable:
@@ -294,6 +323,54 @@ class ControlCenterApp(App[None]):
         except Exception:
             return entry.path
 
+    def refresh_settings(self) -> None:
+        self.query_one("#cfg-repo", Input).value = self.config.repo
+        self.query_one("#cfg-dry", Switch).value = self.config.dry_run
+        self.query_one("#cfg-custom", Input).value = self.config.paths.custom_providers
+        self.query_one("#cfg-magic", Input).value = self.config.paths.magic_context
+        self.query_one("#cfg-openshare", Input).value = self.config.paths.openshare
+        self.query_one("#cfg-token", Input).value = self.config.paths.bot_token
+        self.query_one("#cfg-app-id", Input).value = self.config.values.get("BOT_APP_ID", "")
+        self.query_one("#cfg-bot-private", Input).value = self.config.paths.bot_private_key
+        self.query_one("#cfg-artifact-pub", Input).value = self.config.paths.artifact_pubkey
+        self.query_one("#cfg-state-key", Input).value = self.config.paths.state_key
+
+    def _save_settings(self) -> None:
+        self.config.repo = self.query_one("#cfg-repo", Input).value.strip() or self.config.repo
+        self.config.dry_run = self.query_one("#cfg-dry", Switch).value
+        self.config.paths.custom_providers = self.query_one("#cfg-custom", Input).value.strip()
+        self.config.paths.magic_context = self.query_one("#cfg-magic", Input).value.strip()
+        self.config.paths.openshare = self.query_one("#cfg-openshare", Input).value.strip()
+        self.config.paths.bot_token = self.query_one("#cfg-token", Input).value.strip()
+        self.config.paths.bot_private_key = self.query_one("#cfg-bot-private", Input).value.strip()
+        self.config.paths.artifact_pubkey = self.query_one("#cfg-artifact-pub", Input).value.strip()
+        self.config.paths.state_key = self.query_one("#cfg-state-key", Input).value.strip()
+        app_id = self.query_one("#cfg-app-id", Input).value.strip()
+        if app_id:
+            self.config.values["BOT_APP_ID"] = app_id
+        else:
+            self.config.values.pop("BOT_APP_ID", None)
+        try:
+            path = save_config(self.config)
+        except OSError as exc:
+            self.notify(f"cannot save config: {exc}", severity="error")
+            return
+        self.gh.repo = self.config.repo
+        self.gh.dry_run = self.config.dry_run
+        self.notify(f"config saved to {path.name}")
+        self.refresh_all()
+
+    def _reload_settings(self) -> None:
+        try:
+            self.config = load_config(self.config.repo_root, self.config.config_path)
+        except Exception as exc:  # noqa: BLE001
+            self.notify(f"cannot reload config: {exc}", severity="error")
+            return
+        self.gh.repo = self.config.repo
+        self.gh.dry_run = self.config.dry_run
+        self.refresh_all()
+        self.notify("config reloaded")
+
     # Events ---------------------------------------------------------------
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id == "secrets-table":
@@ -328,6 +405,13 @@ class ControlCenterApp(App[None]):
             self._run_repo("ruleset")
         elif button == "run-bootstrap":
             self._run_repo("bootstrap")
+        elif button == "save-settings":
+            self._save_settings()
+        elif button == "cfg-reload":
+            self._reload_settings()
+        elif button == "cfg-gen-state":
+            self.prompt_values["SESSION_STATE_KEY"] = secrets.token_hex(64)
+            self.notify("new state key staged; apply the secret deliberately")
 
     def action_refresh(self) -> None:
         self.refresh_all()
