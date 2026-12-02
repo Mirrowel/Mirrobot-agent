@@ -1,4 +1,11 @@
 name: Thread Turn
+run-name: >-
+  ${{ github.event_name == 'issues'
+      && format('Thread turn · issue #{0} · triage', github.event.issue.number)
+      || format('Thread turn · {0} #{1} · {2}',
+                inputs.threadType || 'pr',
+                inputs.threadNumber || github.run_id,
+                inputs.reason || 'mention') }}
 
 # ============================================================================
 # ONE AGENT PER THREAD
@@ -451,6 +458,7 @@ jobs:
           python3 /tmp/session-state.py fetch \
             --repo "$GITHUB_REPOSITORY" --lane thread --thread "$THREAD_KEY" \
             --out /tmp/state-root.txt --cursor-out /tmp/state-cursor.json \
+            --totals-out /tmp/state-totals.json \
             --status-out /tmp/state-status.json --keep-dir /tmp/mirrobot-keep || true
           if [ -s /tmp/state-root.txt ]; then
             echo "SESSION_ROOT_ID=$(head -1 /tmp/state-root.txt)" >> "$GITHUB_ENV"
@@ -461,19 +469,19 @@ jobs:
           # Warn only when state should have existed but could not be used.
           reason=$(jq -r '.reason // ""' /tmp/state-status.json 2>/dev/null || true)
           found=$(jq -r '.found // false' /tmp/state-status.json 2>/dev/null || true)
+          extra="${RUNNER_TEMP:-/tmp}/summary-extra.md"
           if [ "$found" = "true" ] && [ ! -s /tmp/state-root.txt ]; then
             echo "::warning::This thread had session state that could not be restored (${reason:-unknown reason}); this turn runs with full context."
-            { echo "### Session state warning"; echo; \
-              echo "This thread had session state that could not be restored (${reason:-unknown reason}). This turn ran with full context and no session memory."; } >> "$GITHUB_STEP_SUMMARY"
+            echo "- session state: could not be restored (${reason:-unknown reason}); this turn ran with full context." >> "$extra"
           fi
           expired=$(jq -r '.expired // false' /tmp/state-status.json 2>/dev/null || true)
           unknown=$(jq -r '.unknown // false' /tmp/state-status.json 2>/dev/null || true)
           if [ "$expired" = "true" ]; then
             echo "::warning::This thread's session archives have expired (30-day retention); this turn runs with full context."
-            echo "Session state expired (30-day retention); this turn ran with full context." >> "$GITHUB_STEP_SUMMARY"
+            echo "- session state: expired (30-day retention); this turn ran with full context." >> "$extra"
           elif [ "$unknown" = "true" ] && [ ! -s /tmp/state-root.txt ]; then
             echo "::warning::Session state could not be checked (artifact API failure); this turn runs with full context."
-            echo "Session state could not be checked (artifact API failure); this turn ran with full context." >> "$GITHUB_STEP_SUMMARY"
+            echo "- session state: could not be checked (artifact API failure); this turn ran with full context." >> "$extra"
           fi
 
       - name: Save trusted artifacts
@@ -494,6 +502,7 @@ jobs:
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
           cp .github/scripts/session-state.py /tmp/session-state.py
+          cp .github/scripts/run-summary.sh /tmp/run-summary.sh
           cp .github/scripts/thread_context.py /tmp/thread_context.py
           cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp .github/scripts/bot-config.sh /tmp/bot-config.sh
@@ -941,6 +950,7 @@ jobs:
             --lane thread --thread "$THREAD_KEY" \
             --head "${KIT_HEAD:-}" \
             --keep-dir /tmp/mirrobot-keep \
+            --prev-totals /tmp/state-totals.json \
             --url-file "${OPENSHARE_URL_FILE:-}" "${state_args[@]}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
           SNAP=$(sed -n 's/^SNAPSHOT=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
@@ -995,16 +1005,29 @@ jobs:
         if: always() && steps.validate.outputs.should_proceed == 'true' && vars.OPENSHARE_PASSIVE != 'false'
         run: |
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
-          if [ -s "$TMP_DIR/session-export-error.txt" ]; then
-            { echo "### Session export failed"; echo; cat "$TMP_DIR/session-export-error.txt"; } >> "$GITHUB_STEP_SUMMARY" || true
+          case "$THREAD_TYPE" in
+            pr) label="PR #$THREAD_NUMBER" ;;
+            issue) label="Issue #$THREAD_NUMBER" ;;
+            discussion) label="Discussion #$THREAD_NUMBER" ;;
+            *) label="$THREAD_TYPE #$THREAD_NUMBER" ;;
+          esac
+          title="Thread turn · $label"
+          [ -n "${TURN_REASON:-}" ] && title="$title · $TURN_REASON"
+          trigger="${TURN_REASON:-event} by @${TRIGGER_ACTOR:-unknown}"
+          [ -n "${COMMENT_ID:-}" ] && trigger="$trigger · comment $COMMENT_ID"
+          if [ "${{ steps.state.outputs.resumed }}" = "true" ]; then
+            session="resumed"
+          else
+            session="fresh session"
           fi
-          if [ -s "$TMP_DIR/session-meta.txt" ]; then cat "$TMP_DIR/session-meta.txt" >> "$GITHUB_STEP_SUMMARY"; fi
-          if [ -f "$TMP_DIR/share-link.enc" ]; then
-            echo "### Session archive" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            cat "$TMP_DIR/share-link.ctx" 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          status="${{ job.status }}"
+          [ "${{ steps.export.outcome }}" = "success" ] || status=failed
+          args=(--json "$TMP_DIR/summary.json" --title "$title"
+                --status "$status" --thread "$label" --trigger "$trigger"
+                --session "$session" --meta "$TMP_DIR/share-link.enc"
+                --error "$TMP_DIR/session-export-error.txt")
+          [ -s "$TMP_DIR/summary-extra.md" ] && args+=(--extra "$TMP_DIR/summary-extra.md")
+          bash /tmp/run-summary.sh "${args[@]}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post-run cleanup and usage stats
         if: always()

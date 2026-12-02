@@ -1237,10 +1237,10 @@ for wf in thread-turn bot-reply-guest compliance-check; do
   row yes "share: $wf copies the filter to /tmp"      "$(grep -q 'cp .github/scripts/share-filter.sh /tmp/share-filter.sh' "$WFF" && echo yes || echo no)"
   row yes "share: $wf passes SESSION_ARTIFACT_PUBKEY to the session" "$(grep -q 'SESSION_ARTIFACT_PUBKEY: \${{ secrets.SESSION_ARTIFACT_PUBKEY }}' "$WFF" && echo yes || echo no)"
   row yes "summary: $wf has the summary step"         "$(grep -q 'Share link summary' "$WFF" && echo yes || echo no)"
-  row yes "summary: $wf writes session meta"          "$(grep -q 'session-meta.txt" >> "$GITHUB_STEP_SUMMARY"' "$WFF" && echo yes || echo no)"
+  row yes "summary: $wf renders the shared summary"   "$(grep -q 'run-summary.sh' "$WFF" && echo yes || echo no)"
   row yes "summary: $wf surfaces export failures"     "$(grep -q 'session-export-error.txt' "$WFF" && echo yes || echo no)"
   if [ "$wf" = bot-reply-guest ]; then
-    row no "summary: $wf has no unset TMP_DIR"        "$(grep -q 'TMP_DIR' "$WFF" && echo yes || echo no)"
+    row yes "summary: $wf defines TMP_DIR before use"  "$(grep -q 'TMP_DIR="${RUNNER_TEMP:-/tmp}"' "$WFF" && echo yes || echo no)"
   fi
   row yes "lifecycle: $wf has the boot-sentinel waiter" "$(grep -q 'bash /tmp/opencode-cleanup.sh waiter' "$WFF" && grep -q 'cp .github/scripts/opencode-cleanup.sh /tmp/opencode-cleanup.sh' "$WFF" && echo yes || echo no)"
   row yes "lifecycle: $wf has the post-run cleanup step" "$(grep -q 'Post-run cleanup and usage stats' "$WFF" && echo yes || echo no)"
@@ -3864,6 +3864,101 @@ if [ "$PARALLEL" = 1 ]; then
 else
 section_begin "$SECTION_NAME"
 if [ "$SECTION_ACTIVE" = 1 ]; then state_storage_section; fi
+section_end
+fi
+
+# ---- run summary: renderer, router run links, exporter facts ----------------
+SECTION_NAME='run summary (renderer, router links, exporter facts)'
+run_summary_section() {
+  local T="$WORK/run-summary" out fail_out root
+  mkdir -p "$T"
+  root="$(cd "$SCRIPT_DIR/../.." && pwd)"
+  cat > "$T/summary.json" <<'JSON'
+{"v":1,"lane":"thread","thread":"pr-32","repo":"o/r","run_id":"7","attempt":"1",
+ "session_id":"ses_x","head":"5bca49a08ce","ts":"2026-12-02T05:08:26Z",
+ "opencode_version":"1.19.6","sessions":3,"messages":22,
+ "family_artifact":"state-thread-pr-32-7-1.enc","family_bytes":159744,
+ "snapshot_artifact":"","snapshot_bytes":0,"snapshot":"",
+ "snapshot_note":"snapshot not stored: live share exists (policy auto)",
+ "live":{"status":"completed","gated":true},
+ "tokens":{"input":48934,"output":1673,"reasoning":412,"cache_read":382720,"cache_write":0,"cost":0.0123},
+ "turn_tokens":{"input":2100,"output":300,"reasoning":50,"cache_read":18000,"cache_write":0,"cost":0.001},
+ "skills":{"loaded":["mirrobot-labels"],"required":["mirrobot-labels"]},
+ "mc":{"present":false,"reason":"not installed"},
+ "keep":{"files":2,"bytes":4096},"warnings":["keep folder: dropped caps"]}
+JSON
+  printf 'MRB3.AAAAfixture\n' > "$T/meta.enc"
+  out=$(bash "$SCRIPT_DIR/run-summary.sh" --json "$T/summary.json" \
+    --title "Thread turn · PR #32 · mention" --status ok --thread "PR #32" \
+    --trigger "mention by @x" --session resumed --meta "$T/meta.enc")
+  check "summary: title and status" yes \
+    "$(printf '%s\n' "$out" | grep -qx '## Thread turn · PR #32 · mention · ✅' && echo yes || echo no)"
+  check "summary: cumulative and this-turn tokens" yes \
+    "$(printf '%s' "$out" | grep -q '48.9k in' && printf '%s' "$out" | grep -q 'this turn 2.1k in' && echo yes || echo no)"
+  check "summary: live row has state only, never a URL" yes \
+    "$(printf '%s' "$out" | grep -q 'login-gated' && ! printf '%s' "$out" | grep -qE 'https?://' && echo yes || echo no)"
+  check "summary: encrypted block and details" yes \
+    "$(printf '%s' "$out" | grep -q 'MRB3.AAAAfixture' && printf '%s' "$out" | grep -q '<details>' && echo yes || echo no)"
+  check "summary: warnings surface" yes \
+    "$(printf '%s' "$out" | grep -q 'dropped caps' && echo yes || echo no)"
+  printf 'boom\n' > "$T/err.txt"
+  fail_out=$(bash "$SCRIPT_DIR/run-summary.sh" --title "Compliance check · PR #9" \
+    --status failed --thread "PR #9" --error "$T/err.txt")
+  check "summary: failure is loud and carries the reason" yes \
+    "$(printf '%s' "$fail_out" | grep -q '❌' && printf '%s' "$fail_out" | grep -q 'boom' && echo yes || echo no)"
+  check "summary: renders without exporter facts" yes \
+    "$(printf '%s' "$fail_out" | grep -q '| Thread | PR #9 |' && echo yes || echo no)"
+  for wf in thread-turn compliance-check bot-reply-guest; do
+    check "summary: $wf renders via run-summary.sh" yes \
+      "$(grep -q 'run-summary.sh' "$SCRIPT_DIR/../workflows/$wf.yml" && echo yes || echo no)"
+    check "summary: $wf carries a run-name" yes \
+      "$(grep -q '^run-name:' "$SCRIPT_DIR/../workflows/$wf.yml" && echo yes || echo no)"
+  done
+  check "router: every dispatch captures the spawned run URL" 4 \
+    "$(grep -c 'actions/runs/\[0-9\]' "$SCRIPT_DIR/../workflows/agent-router.yml")"
+  check "router: summary rows for both routes" 2 \
+    "$(grep -c '| Thread turn | \[#' "$SCRIPT_DIR/../workflows/agent-router.yml")"
+  check "router: compliance run row" 1 \
+    "$(grep -c '| Compliance run | \[#' "$SCRIPT_DIR/../workflows/agent-router.yml")"
+  check "summary: exporter writes summary.json + totals" yes \
+    "$(grep -q '"summary.json"' "$SCRIPT_DIR/export-session.py" && grep -q 'prev-totals' "$SCRIPT_DIR/export-session.py" && grep -q 'totals-out' "$SCRIPT_DIR/session-state.py" && echo yes || echo no)"
+  cat > "$T/facts.py" <<'PROBE'
+import importlib.util, json, pathlib, tempfile
+root = pathlib.Path(__import__("os").environ["REPO_ROOT"])
+spec = importlib.util.spec_from_file_location("exp", root / ".github/scripts/export-session.py")
+exp = importlib.util.module_from_spec(spec); spec.loader.exec_module(exp)
+exports = {"s": {"messages": [
+    {"info": {"role": "assistant", "tokens": {"input": 100, "output": 10,
+                                              "reasoning": 2,
+                                              "cache": {"read": 50, "write": 0}},
+              "cost": 0.01}},
+    {"info": {"role": "user"}}]}}
+totals = exp._token_totals(exports)
+prev = pathlib.Path(tempfile.mkdtemp()) / "prev.json"
+prev.write_text(json.dumps({"input": 40, "output": 5, "reasoning": 1,
+                            "cache_read": 20, "cache_write": 0, "cost": 0.004}))
+turn = exp._turn_totals(totals, str(prev))
+print(f"cumulative|{'yes' if totals['input'] == 100 and totals['cache_read'] == 50 else 'no'}")
+print(f"turn|{'yes' if turn['input'] == 60 and round(turn['cost'], 4) == 0.006 else 'no'}")
+print(f"fresh|{'yes' if exp._turn_totals(totals, '') is None else 'no'}")
+PROBE
+  out=$(REPO_ROOT="$root" PYTHONUTF8=1 "$PY" "$T/facts.py" 2>&1 | tr -d '\r')
+  while IFS='|' read -r label value; do
+    [ -n "$label" ] || continue
+    case "$value" in yes|no) ;; *) echo "probe: $label|$value" >&2; continue ;; esac
+    check "exporter: $label token accounting" yes "$value"
+  done <<< "$out"
+  rc=$(cd "$root" && PYTHONUTF8=1 "$PY" decrypt_share_link.py --self-test >/dev/null 2>&1; echo $?)
+  check "decryptor: self-test (MRB1/MRB3, grouping, library)" 0 "$rc"
+}
+if [ "$PARALLEL" = 1 ]; then
+  ( _P0=$PASS; _F0=$FAIL; section_begin "$SECTION_NAME"; if [ "$SECTION_ACTIVE" = 1 ]; then run_summary_section; fi
+  echo "$((PASS - _P0)) $((FAIL - _F0))" > "$WORK/.pl-$SECTIONS_N.cnt"
+  ) >> "$WORK/.pl-$SECTIONS_N.log" 2>&1 &
+  SECTIONS_N=$((SECTIONS_N + 1))
+else
+section_begin "$SECTION_NAME"
+if [ "$SECTION_ACTIVE" = 1 ]; then run_summary_section; fi
 section_end
 fi
 

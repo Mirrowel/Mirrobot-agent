@@ -396,6 +396,62 @@ def _prepare_exports(exports: dict[str, dict]) -> dict[str, dict]:
     return exports
 
 
+TOKEN_FIELDS = ("input", "output", "reasoning", "cache_read", "cache_write")
+
+
+def _token_totals(exports: dict[str, dict]) -> dict:
+    """Cumulative token/cost totals across the whole session family."""
+    acc = {k: 0 for k in TOKEN_FIELDS}
+    cost = 0.0
+    for export in exports.values():
+        for msg in export.get("messages") or []:
+            info = (msg.get("info") or {}) if isinstance(msg, dict) else {}
+            if info.get("role") != "assistant":
+                continue
+            tokens = info.get("tokens") or {}
+            if isinstance(tokens, dict):
+                for key in ("input", "output", "reasoning"):
+                    value = tokens.get(key)
+                    if isinstance(value, (int, float)):
+                        acc[key] += int(value)
+                cache = tokens.get("cache") or {}
+                if isinstance(cache, dict):
+                    for key in ("read", "write"):
+                        value = cache.get(key)
+                        if isinstance(value, (int, float)):
+                            acc[f"cache_{key}"] += int(value)
+            value = info.get("cost")
+            if isinstance(value, (int, float)):
+                cost += float(value)
+    acc["cost"] = round(cost, 6)
+    return acc
+
+
+def _turn_totals(current: dict, prev_path: str | None) -> dict | None:
+    """This turn's delta against the previous archive's totals.
+
+    A resumed session carries the whole history, so the difference is the
+    turn. Missing/unreadable previous totals (fresh session, first archive,
+    compaction reset) fall back to None so the summary shows cumulative only
+    instead of a bogus number.
+    """
+    if not prev_path:
+        return None
+    try:
+        prev = json.loads(Path(prev_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(prev, dict):
+        return None
+    delta: dict = {}
+    for key in (*TOKEN_FIELDS, "cost"):
+        old = prev.get(key)
+        if not isinstance(old, (int, float)):
+            return None
+        delta[key] = round(max(0.0, float(current.get(key, 0)) - float(old)), 6)
+    return delta
+
+
 KEEP_FILE_LIMIT = int(os.environ.get("MIRROBOT_KEEP_FILE_BYTES", str(256 * 1024)))
 KEEP_TOTAL_LIMIT = int(os.environ.get("MIRROBOT_KEEP_TOTAL_BYTES", str(1024 * 1024)))
 
@@ -571,6 +627,8 @@ def main(argv: list[str]) -> int:
                     help="auto: offline snapshot only when no live share; always: also with a live share; never: no snapshot")
     ap.add_argument("--state-file", default="",
                     help="JSON delta cursor written by the context fetch; carried in the archive's state key")
+    ap.add_argument("--prev-totals", default="",
+                    help="JSON totals from the previous archive (session-state.py --totals-out); enables this-turn deltas")
     ap.add_argument("--keep-dir", default=os.environ.get("MIRROBOT_KEEP_DIR", "/tmp/mirrobot-keep"),
                     help="folder the agent keeps between turns; carried in the archive")
     args = ap.parse_args(argv[1:])
@@ -628,6 +686,8 @@ def main(argv: list[str]) -> int:
     exports = _prepare_exports(exports)
     n_msgs = sum(1 for e in exports.values() for m in (e.get("messages") or []) if isinstance(m, dict))
     print(f"exported: {n_msgs} messages across {len(family)} session(s)")
+    totals = _token_totals(exports)
+    turn_totals = _turn_totals(totals, args.prev_totals)
 
     # Skill load report: the assembler writes the skills a run declared
     # required; the session log says which were actually loaded. A required
@@ -758,6 +818,8 @@ def main(argv: list[str]) -> int:
         "mc": mc,
         "keep": keep,
         "state": state,
+        "totals": totals,
+        "turn_totals": turn_totals,
     }
     payload = json.dumps(archive, ensure_ascii=False).encode("utf-8")
     blob = mrb3.seal(payload, pub, state_key or None, openssl_path)
@@ -803,6 +865,40 @@ def main(argv: list[str]) -> int:
         f"STATE_ENVELOPE={'true' if state_key else 'false'}\n",
         encoding="utf-8",
     )
+
+    # Facts for the run-summary renderer. No live URL or share id: those are
+    # capability locators and never belong in plaintext summary data.
+    summary = {
+        "v": 1,
+        "lane": lane,
+        "thread": thread,
+        "repo": args.repo,
+        "run_id": str(args.run_id),
+        "attempt": attempt,
+        "session_id": sid,
+        "head": args.head,
+        "ts": ts,
+        "opencode_version": opencode_version,
+        "sessions": len(exports),
+        "messages": n_msgs,
+        "family_artifact": family_name,
+        "family_bytes": art.stat().st_size,
+        "snapshot_artifact": snapshot_art_name or "",
+        "snapshot_bytes": snapshot_art.stat().st_size if snapshot_path else 0,
+        "snapshot": snapshot_src or "",
+        "snapshot_note": snapshot_note or "",
+        "live": ({"status": live.get("status") or "", "gated": bool(live.get("gated"))}
+                 if live else None),
+        "tokens": totals,
+        "turn_tokens": turn_totals,
+        "skills": {"loaded": loaded, "required": required},
+        "mc": mc_summary,
+        "keep": {"files": len(keep["files"]), "bytes": keep["bytes"]},
+        "warnings": warnings,
+    }
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"summary: {out / 'summary.json'}")
     meta = out / "session-meta.txt"
     meta_lines = [
         "session archive (MRB3, decrypt with decrypt_share_link.py):",

@@ -82,7 +82,10 @@ Magic Context store when the plugin is loaded, the delta cursor, and
 `/tmp/mirrobot-keep/` (small files only, capped, no credentials). The next
 turn restores all three; a missing, expired or unusable archive runs a
 full-context turn and says so in
-the summary.
+the summary. The run list shows which turn it was (`Thread turn · pr #32 ·
+mention`), and the run summary is one digest: thread, trigger, session state,
+token/cost totals (session so far and this turn), live-share state, archive
+and snapshot names, with the sealed meta collapsed.
 
 The workspace, `/tmp` and every checkout are rebuilt each turn. Only the keep
 folder survives, and the standing orders say so.

@@ -1,4 +1,5 @@
 name: Bot Reply (Guest)
+run-name: Guest reply · ${{ inputs.targetRepo || 'guest' }} #${{ inputs.threadNumber || github.run_id }}
 
 # EXECUTES FROM: THE DEFAULT BRANCH, always (dispatched by mention-poller.yml
 # via handle-mentions.sh; workflow_dispatch is default-branch-guaranteed).
@@ -657,6 +658,7 @@ jobs:
           cp .github/scripts/share-filter.sh /tmp/share-filter.sh
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
+          cp .github/scripts/run-summary.sh /tmp/run-summary.sh
           cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
           cp .github/scripts/split-diff.sh /tmp/split-diff.sh
@@ -1060,35 +1062,20 @@ jobs:
         if: always() && steps.validate.outputs.should_proceed == 'true' && vars.OPENSHARE_PASSIVE != 'false'
         run: |
           # The share filter writes the encrypted link + context into
-          # RUNNER_TEMP (share-link.enc / .ctx); surface them in the step
-          # summary the way home bot-reply does.
-          if [ -f "$RUNNER_TEMP/share-link.enc" ]; then
-            {
-              echo "### Share link (encrypted)"
-              echo '```'
-              cat "$RUNNER_TEMP/share-link.enc"
-              echo '```'
-              if [ -f "$RUNNER_TEMP/share-link.ctx" ]; then
-                echo "Context: $(cat "$RUNNER_TEMP/share-link.ctx")"
-              fi
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [ -s "$RUNNER_TEMP/session-meta.txt" ]; then
-              cat "$RUNNER_TEMP/session-meta.txt" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-          if [ ! -s "$RUNNER_TEMP/session-meta.txt" ]; then
-            {
-              echo "### Session export failed"
-              echo
-              echo "No encrypted session artifact was produced this run. The passive export step did not finish; its log carries the error."
-              if [ -s "$RUNNER_TEMP/session-export-error.txt" ]; then
-                echo
-                echo '```'
-                head -c 2000 "$RUNNER_TEMP/session-export-error.txt"
-                echo '```'
-              fi
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          # RUNNER_TEMP (share-link.enc / .ctx); the renderer reads the
+          # exporter's facts and prints one canonical summary.
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          label="${TARGET_REPO}"
+          [ -n "${THREAD_NUMBER:-}" ] && label="${label}#${THREAD_NUMBER}"
+          trigger="${TRIGGER_KIND:-mention} by @${RESOLVED_COMMENT_AUTHOR:-unknown}"
+          [ -n "${RESOLVED_COMMENT_ID:-}" ] && trigger="$trigger · comment $RESOLVED_COMMENT_ID"
+          status="${{ job.status }}"
+          [ "${{ steps.export.outcome }}" = "success" ] || status=failed
+          args=(--json "$TMP_DIR/summary.json" --title "Guest reply · $label"
+                --status "$status" --thread "$label" --trigger "$trigger"
+                --meta "$TMP_DIR/share-link.enc"
+                --error "$TMP_DIR/session-export-error.txt")
+          bash /tmp/run-summary.sh "${args[@]}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lifecycle reaction (session success)
         if: success() && steps.validate.outputs.should_proceed == 'true'

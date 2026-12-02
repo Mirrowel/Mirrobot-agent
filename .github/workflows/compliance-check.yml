@@ -34,6 +34,7 @@
 # ============================================================================
 
 name: Compliance Check
+run-name: Compliance check · PR #${{ inputs.pr_number || github.run_id }}
 
 # Prevent concurrent runs for the same PR
 concurrency:
@@ -564,6 +565,7 @@ jobs:
           cp .github/scripts/live-share-announce.sh /tmp/live-share-announce.sh
           cp .github/scripts/export-session.py /tmp/export-session.py
           cp .github/scripts/session-state.py /tmp/session-state.py
+          cp .github/scripts/run-summary.sh /tmp/run-summary.sh
           cp .github/scripts/thread_context.py /tmp/thread_context.py
           cp .github/scripts/prune-state-artifacts.sh /tmp/prune-state-artifacts.sh
           cp mrb3.py /tmp/mrb3.py
@@ -736,7 +738,7 @@ jobs:
           mc_out=$(python3 /tmp/session-state.py fetch \
             --repo "$GITHUB_REPOSITORY" --lane compliance --thread "pr-$PR_NUMBER" \
             --opencode "$(command -v opencode)" --out "$STATE_OUT" \
-            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" \
+            --mc-dir "${MAGIC_CONTEXT_STORAGE_DIR:-}" --totals-out /tmp/state-totals.json \
             --status-out /tmp/state-status.json --cursor-out /tmp/state-cursor.json 2>&1)
           printf '%s\n' "$mc_out"
           resumed=false
@@ -773,7 +775,7 @@ jobs:
             fi
             if [ -n "$note" ]; then
               echo "::warning::$note"
-              { echo "### State"; echo; echo "- $note"; } >> "$GITHUB_STEP_SUMMARY"
+              echo "- state: $note" >> "${RUNNER_TEMP:-/tmp}/summary-extra.md"
             fi
           fi
 
@@ -1063,7 +1065,7 @@ jobs:
           OC="$(command -v opencode || true)"
           if [ -z "$OC" ] && [ -x "$HOME/.local/bin/opencode" ]; then OC="$HOME/.local/bin/opencode"; fi
           if [ -n "$OC" ]; then
-            { echo "### Agent usage (this run)"; echo '```'; "$OC" stats 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            { echo; echo '```'; "$OC" stats 2>/dev/null || true; echo '```'; } >> "${RUNNER_TEMP:-/tmp}/summary-extra.md"
           fi
 
       - name: Passive session export (encrypted archive)
@@ -1092,6 +1094,7 @@ jobs:
           fi
           python3 /tmp/export-session.py --out-dir "$TMP_DIR" \
             --run-id "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --prev-totals /tmp/state-totals.json \
             --url-file "${OPENSHARE_URL_FILE:-}" \
             "${state_args[@]}"
           FAMILY=$(sed -n 's/^FAMILY=//p' "$TMP_DIR/artifact-names.txt" 2>/dev/null || true)
@@ -1145,34 +1148,21 @@ jobs:
         if: always() && vars.OPENSHARE_PASSIVE != 'false'
         run: |
           TMP_DIR="${RUNNER_TEMP:-/tmp}"
-          if [ -s "$TMP_DIR/share-link.enc" ]; then
-            {
-              echo "### Mirrobot share link (encrypted)"
-              echo
-              echo '```'
-              cat "$TMP_DIR/share-link.enc"
-              echo '```'
-              cat "$TMP_DIR/share-link.ctx" 2>/dev/null || true
-              echo
-              echo "Decrypt locally: \`python decrypt_share_link.py\` and paste the block above."
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [ -s "$TMP_DIR/session-meta.txt" ]; then
-              cat "$TMP_DIR/session-meta.txt" >> "$GITHUB_STEP_SUMMARY"
-            fi
+          trigger="manual dispatch"
+          [ -n "${{ inputs.commentId }}" ] && trigger="comment ${{ inputs.commentId }}"
+          if [ "${{ steps.state.outputs.resumed }}" = "true" ]; then
+            session="resumed"
+          else
+            session="fresh session"
           fi
-          if [ ! -s "$TMP_DIR/session-meta.txt" ]; then
-            {
-              echo "### Session export failed"
-              echo
-              echo "No encrypted session artifact was produced this run. The passive export step did not finish; its log carries the error."
-              if [ -s "$TMP_DIR/session-export-error.txt" ]; then
-                echo
-                echo '```'
-                head -c 2000 "$TMP_DIR/session-export-error.txt"
-                echo '```'
-              fi
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          status="${{ job.status }}"
+          [ "${{ steps.export.outcome }}" = "success" ] || status=failed
+          args=(--json "$TMP_DIR/summary.json" --title "Compliance check · PR #$PR_NUMBER"
+                --status "$status" --thread "PR #$PR_NUMBER" --trigger "$trigger"
+                --session "$session" --meta "$TMP_DIR/share-link.enc"
+                --error "$TMP_DIR/session-export-error.txt")
+          [ -s "$TMP_DIR/summary-extra.md" ] && args+=(--extra "$TMP_DIR/summary-extra.md")
+          bash /tmp/run-summary.sh "${args[@]}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lifecycle reaction (session success)
         # The post that triggered the run gets the result emote: eyes ->

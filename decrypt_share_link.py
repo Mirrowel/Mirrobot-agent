@@ -3,7 +3,7 @@
 
 Upstream opencode discontinued share links; the platform now produces
 encrypted session archives (MRB3) plus, optionally, live share URLs on
-our own worker. This tool decrypts both and the legacy MRB2/MRB1 forms.
+our own worker. This tool decrypts both and the legacy MRB1 live link.
 An archive carries the raw `opencode export` family; a snapshot artifact
 is stored separately only when there is no live share (or when policy
 says so) and is fetched on demand. Decrypting offers to save them to a
@@ -13,26 +13,33 @@ No viewer server, no ports, no dist, no node needed locally.
 
 Wire formats:
   MRB1.<b64>                    legacy: RSA-OAEP(share URL)
-  MRB2.<b64>.<b64>.<b64>        legacy: RSA-OAEP(AES key) . iv . AES-256-CBC
   MRB3.<b64>                    current: xz payload, AES-256-CBC + HMAC,
                                content key wrapped for the operator (RSA)
                                and the workflow (SESSION_STATE_KEY).
                                kind=meta points at the archive (and its
                                optional snapshot) Actions artifacts;
                                format=mirrobot-archive carries sessions.
-                               Legacy MRB2 payloads still decrypt.
 
 Usage:
-  python decrypt_share_link.py                 # interactive TUI
+  python decrypt_share_link.py                 # interactive TUI (rich if installed)
   python decrypt_share_link.py "<pasted text>" # one-shot decrypt
   python decrypt_share_link.py "<blob>" --open # decrypt, save, open browser
   python decrypt_share_link.py "<blob>" --save # decrypt + save, no browser
   python decrypt_share_link.py --file <enc>    # decrypt an artifact file
+  python decrypt_share_link.py run <run-id>    # one run: live link first
   python decrypt_share_link.py setup           # keygen + push repo secret
   python decrypt_share_link.py library         # list cached sessions
   python decrypt_share_link.py config show
   python decrypt_share_link.py config set <key> <value>
   python decrypt_share_link.py --self-test
+
+The run browser lists thread/compliance/guest runs (paginated, grouped by
+thread) and reads the live share URL from the job's annotation, so it works
+while the run is still going and downloads nothing for the link. Artifacts
+(state archive, offline snapshot) are offered afterwards. Public repos need
+no token; private repos need one with Checks: read (settings, `--token`, a
+gh login, or GITHUB_TOKEN). `rich` is optional: without it the TUI falls
+back to plain text.
 
 Config: ~/.config/mirrobot/config.json
   private_key_path   (default ~/.config/mirrobot/share-link.pem, env
@@ -43,16 +50,18 @@ Config: ~/.config/mirrobot/config.json
   session_cache_days (default 30; library session directories older than
                       this are evicted on each run. 0 = keep forever)
   library_dir        (default ./sessions beside this script)
+  github_token       (optional; private repos + artifact downloads)
+  repo               (optional owner/name; default gh repo / git remote)
 
 Requires `openssl` on PATH (Git for Windows, macOS, Linux all ship it);
-`gh` only for the run browser / artifact auto-fetch.
+`gh` is optional (repo/token discovery only).
 """
 
 from __future__ import annotations
 
 import base64
-import gzip
 import io
+import getpass
 import json
 import os
 import re
@@ -61,6 +70,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 import zipfile
@@ -76,8 +86,19 @@ for _s in (sys.stdout, sys.stderr):
 
 import mrb3
 
+try:  # optional TUI layer; the tool stays usable without it
+    from rich.console import Console
+    from rich.markup import escape as rich_escape
+    from rich.panel import Panel
+    from rich.prompt import Prompt as RichPrompt
+    from rich.table import Table
+    HAVE_RICH = True
+    CONSOLE = Console(highlight=False)
+except Exception:  # noqa: BLE001 - rich is a convenience, not a requirement
+    HAVE_RICH = False
+    CONSOLE = None
+
 BLOB_RE = re.compile(r"MRB1\.([A-Za-z0-9+/=]+)")
-BLOB2_RE = re.compile(r"MRB2\.([A-Za-z0-9+/=]+)\.([A-Za-z0-9+/=]+)\.([A-Za-z0-9+/=]+)")
 BLOB3_RE = re.compile(r"MRB3\.([A-Za-z0-9+/=]+)")
 CTX_RE = re.compile(r"^context:\s*(.+)$", re.MULTILINE)
 
@@ -97,6 +118,8 @@ DEFAULTS = {
     "log_path": str(DEFAULT_LOG),
     "session_cache_days": 30,
     "library_dir": str(DEFAULT_LIBRARY),
+    "github_token": "",
+    "repo": "",
 }
 
 
@@ -129,6 +152,101 @@ def save_config(cfg: dict) -> None:
 
 
 # ----------------------------------------------------------------------------
+# presentation helpers (rich when available, plain otherwise)
+# ----------------------------------------------------------------------------
+
+def ui_rule(title: str = "") -> None:
+    if HAVE_RICH:
+        CONSOLE.rule(f"[bold cyan]{rich_escape(title)}" if title else "",
+                     style="cyan")
+    else:
+        print()
+        if title:
+            print(f"── {title} " + "─" * max(0, 52 - len(title)))
+        else:
+            print("─" * 58)
+
+
+def ui_panel(body: str, title: str = "") -> None:
+    if HAVE_RICH:
+        CONSOLE.print(Panel(body, title=title or None,
+                            border_style="cyan", expand=False))
+    else:
+        if title:
+            print(f"[{title}]")
+        print(body)
+
+
+def ui_table(title: str, columns: list[str], rows: list[list[str]]) -> None:
+    if HAVE_RICH:
+        table = Table(title=title or None, title_justify="left",
+                      header_style="bold cyan", show_lines=False)
+        for col in columns:
+            table.add_column(col, overflow="fold")
+        for row in rows:
+            table.add_row(*[str(c) for c in row])
+        CONSOLE.print(table)
+    else:
+        if title:
+            print(f"\n{title}")
+        for row in rows:
+            print("  " + "  ".join(str(c) for c in row))
+
+
+def ui_confirm(question: str, default: bool = False) -> bool:
+    if not sys.stdin.isatty():
+        return default
+    if HAVE_RICH:
+        try:
+            answer = RichPrompt.ask(f"[cyan]{rich_escape(question)}[/cyan]",
+                                    choices=["y", "n"],
+                                    default="y" if default else "n")
+            return answer == "y"
+        except (EOFError, KeyboardInterrupt):
+            return False
+    try:
+        raw = input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    except (EOFError, OSError):
+        return False
+    return raw in ("y", "yes") if raw else default
+
+
+def ui_ask(question: str, password: bool = False) -> str:
+    if HAVE_RICH:
+        try:
+            return RichPrompt.ask(f"[cyan]{rich_escape(question)}[/cyan]",
+                                  password=password, default="")
+        except (EOFError, KeyboardInterrupt):
+            return ""
+    try:
+        if password:
+            return getpass.getpass(f"{question}: ")
+        return input(f"{question}: ")
+    except (EOFError, OSError):
+        return ""
+
+
+def ui_menu(title: str, options: list[tuple[str, str]]) -> str:
+    """options = [(key, label)]; returns the chosen key ('' on no input)."""
+    if HAVE_RICH and sys.stdin.isatty():
+        ui_rule(title)
+        table = Table(show_header=False, box=None, padding=(0, 2))
+        table.add_column(style="bold cyan", justify="right")
+        table.add_column()
+        for key, label in options:
+            table.add_row(key, label)
+        CONSOLE.print(table)
+    else:
+        print(f"\n{title}")
+        for key, label in options:
+            print(f"  {key}) {label}")
+    try:
+        return input("> ").strip().lower()
+    except (EOFError, OSError):
+        return ""
+
+
+# ----------------------------------------------------------------------------
 # crypto (openssl subprocess)
 # ----------------------------------------------------------------------------
 
@@ -150,40 +268,12 @@ def openssl_decrypt(openssl: str, key: Path, ciphertext: bytes) -> bytes:
     return p.stdout
 
 
-def openssl_aes_decrypt(aes_key: bytes, iv: bytes, ct: bytes) -> bytes:
-    p = subprocess.run(
-        [find_openssl(), "enc", "-d", "-aes-256-cbc",
-         "-K", aes_key.hex(), "-iv", iv.hex()],
-        input=ct, capture_output=True,
-    )
-    if p.returncode != 0:
-        raise RuntimeError(p.stderr.decode(errors="replace").strip()[:200])
-    return p.stdout
-
-
-def maybe_gunzip(data: bytes) -> bytes:
-    if data[:2] == b"\x1f\x8b":
-        return gzip.decompress(data)
-    return data
-
-
-def decrypt_mrb2(m: re.Match, key_path: Path) -> dict:
-    from_base64 = lambda s: base64.b64decode(s + "=" * (-len(s) % 4))  # noqa: E731
-    aes_key = openssl_decrypt(find_openssl(), key_path, from_base64(m.group(1)))
-    iv = from_base64(m.group(2))
-    plain = maybe_gunzip(openssl_aes_decrypt(aes_key, iv, from_base64(m.group(3))))
-    return json.loads(plain.decode("utf-8"))
-
-
 def decrypt_blob(blob_b64: str, key_path: Path) -> str:
     ct = base64.b64decode(blob_b64 + "=" * (-len(blob_b64) % 4))
     return openssl_decrypt(find_openssl(), key_path, ct).decode("utf-8")
 
 
 def parse_input(text: str) -> tuple[str | None, str | None]:
-    m2 = BLOB2_RE.search(text)
-    if m2:
-        return m2.group(0), None
     m = BLOB_RE.search(text)
     ctx_m = CTX_RE.search(text)
     return (m.group(1) if m else None,
@@ -220,6 +310,60 @@ def gh_repo(gh: str) -> str | None:
 def gh_token(gh: str) -> str | None:
     p = subprocess.run([gh, "auth", "token"], capture_output=True, text=True)
     return p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else None
+
+
+TOKEN_OVERRIDE = ""  # --token on the command line
+REPO_OVERRIDE = ""   # --repo on the command line
+
+
+def resolve_token(cfg: dict) -> tuple[str, str]:
+    """(token, source) - CLI flag, config, gh CLI login, env, anonymous.
+
+    Public repositories answer runs/jobs/annotations without any token; the
+    token only unlocks private repos and artifact downloads.
+    """
+    if TOKEN_OVERRIDE:
+        return TOKEN_OVERRIDE, "--token"
+    token = str(cfg.get("github_token") or "").strip()
+    if token:
+        return token, "config"
+    gh = find_gh()
+    if gh:
+        token = gh_token(gh)
+        if token:
+            return token, "gh CLI"
+    for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value.strip(), name
+    return "", "anonymous (public repos)"
+
+
+def repo_from_git() -> str | None:
+    try:
+        p = subprocess.run(["git", "remote", "get-url", "origin"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    if p.returncode != 0:
+        return None
+    m = re.search(r"github\.com[:/]+([^/]+/[^/\s]+?)(?:\.git)?$",
+                  p.stdout.strip())
+    return m.group(1) if m else None
+
+
+def resolve_repo(cfg: dict) -> str:
+    if REPO_OVERRIDE:
+        return REPO_OVERRIDE
+    repo = str(cfg.get("repo") or "").strip()
+    if repo:
+        return repo
+    gh = find_gh()
+    if gh:
+        repo = gh_repo(gh)
+        if repo:
+            return repo
+    return repo_from_git() or ""
 
 
 def _ssl_context_with_fallback_cas() -> "ssl.SSLContext | None":
@@ -299,6 +443,102 @@ def fetch_artifact_enc(repo: str, run_id: str, name: str, token: str | None) -> 
             if n.endswith(".enc"):
                 return zf.read(n)
     raise RuntimeError("no .enc file inside the artifact zip")
+
+
+# Archive-producing workflows only; the run browser never lists fixture or
+# CI runs.
+RUN_PATHS = {
+    ".github/workflows/thread-turn.yml": "Thread turn",
+    ".github/workflows/compliance-check.yml": "Compliance check",
+    ".github/workflows/bot-reply-guest.yml": "Guest reply",
+}
+
+
+def _api_json(url: str, token: str | None):
+    """GET + parse; turn auth failures into an actionable message."""
+    try:
+        return json.loads(api_get(url, token))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
+            raise RuntimeError(
+                "GitHub answered {0} - private repository? Add a token in "
+                "settings (6 -> token, needs Checks: read) or log in with "
+                "`gh auth login`.".format(exc.code)) from exc
+        raise
+
+
+def list_runs_page(repo: str, token: str | None, page: int) -> tuple[list[dict], bool]:
+    """One API page of archive-producing runs, newest first."""
+    data = _api_json(
+        f"https://api.github.com/repos/{repo}/actions/runs"
+        f"?per_page=100&page={page}", token)
+    all_runs = data.get("workflow_runs") or []
+    runs = [r for r in all_runs if r.get("path") in RUN_PATHS]
+    return runs, len(all_runs) == 100
+
+
+def run_thread_label(run: dict) -> str:
+    """Human thread label from the run name ('Thread turn · pr #32 · mention')."""
+    title = str(run.get("name") or "")
+    m = re.search(r"·\s*([^·]+?)(?:\s*·|$)", title)
+    label = m.group(1).strip() if m else RUN_PATHS.get(
+        str(run.get("path") or ""), "run")
+    label = re.sub(r"^(pr)\b", "PR", label, flags=re.IGNORECASE)
+    label = re.sub(r"^(disc)\b", "Discussion", label, flags=re.IGNORECASE)
+    label = re.sub(r"^(issue)\b", "Issue", label, flags=re.IGNORECASE)
+    return label or "run"
+
+
+def run_lane(run: dict) -> str:
+    return RUN_PATHS.get(str(run.get("path") or ""), "run")
+
+
+def live_share_link(repo: str, run: dict, token: str | None, cfg: dict) -> str | None:
+    """The live share URL from the run's job annotations (no artifact needed).
+
+    The mid-run announcer posts `::notice title=Live share::MRB1.<...>`;
+    annotations are public on public repos and exist while the run is still
+    going, so the link is available before any archive is uploaded.
+    """
+    jobs = _api_json(
+        f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/jobs",
+        token).get("jobs") or []
+    key = Path(cfg["private_key_path"])
+    for job in jobs:
+        check_url = job.get("check_run_url")
+        if not check_url:
+            continue
+        try:
+            annotations = _api_json(check_url + "/annotations", token)
+        except RuntimeError:
+            raise
+        except urllib.error.HTTPError:
+            continue
+        for note in annotations if isinstance(annotations, list) else []:
+            text = f"{note.get('title') or ''}\n{note.get('message') or ''}"
+            m = BLOB_RE.search(text)
+            if not m:
+                continue
+            if not key.exists():
+                raise RuntimeError(f"private key not found: {key}")
+            return decrypt_blob(m.group(1), key)
+    return None
+
+
+def run_artifacts(repo: str, run: dict, token: str | None) -> list[dict]:
+    data = _api_json(
+        f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/artifacts"
+        f"?per_page=100", token)
+    return [a for a in (data.get("artifacts") or []) if not a.get("expired")]
+
+
+def fetch_artifact_blob(download_url: str, token: str | None) -> bytes:
+    raw = api_get(download_url, token)
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for name in zf.namelist():
+            if name.endswith((".enc", ".html")):
+                return zf.read(name)
+    raise RuntimeError("artifact zip has no payload file")
 
 
 # ----------------------------------------------------------------------------
@@ -507,10 +747,10 @@ def handle_mrb3_meta(payload: dict, cfg: dict, open_browser: bool,
     if not artifact:
         print("meta blob carries no session artifact")
         return False
-    gh = find_gh()
-    token = gh_token(gh) if gh else os.environ.get("GITHUB_TOKEN")
+    token, source = resolve_token(cfg)
     if not token:
-        print("gh CLI/token needed to fetch the archive - decrypt the artifact file manually")
+        print("no GitHub token found; downloads on a private repo need one "
+              "(settings -> GitHub token). The live link above works without it.")
         return bool(live.get("url"))
     if not (assume_yes or ask(
             f"Download and decrypt the session archive {artifact} from {repo} run {run}?")):
@@ -539,109 +779,9 @@ def handle_mrb3_archive(blob: bytes, cfg: dict, open_browser: bool,
         print(f"error: {exc}")
         return False
     meta = archive.get("meta") or {}
-    gh = find_gh()
-    token = gh_token(gh) if gh else os.environ.get("GITHUB_TOKEN")
+    token, _ = resolve_token(cfg)
     snapshot_html = _fetch_snapshot_html(meta, cfg, token)
     return _present_archive(cfg, archive, snapshot_html, open_browser, assume_yes)
-
-
-def handle_mrb2(m: re.Match, cfg: dict, open_browser: bool,
-                assume_yes: bool = False) -> bool:
-    key = Path(cfg["private_key_path"])
-    if not key.exists():
-        print(f"private key not found: {key}")
-        return False
-    try:
-        payload = decrypt_mrb2(m, key)
-    except (RuntimeError, json.JSONDecodeError) as exc:
-        print(f"error: {exc}")
-        return False
-
-    fmt = payload.get("format")
-    kind = payload.get("kind")
-
-    if fmt == "osh-passive" or kind == "session":
-        live = payload.get("live") or {}
-        ctx_bits = [f"session {payload.get('session_id', '?')}",
-                    str(payload.get("repo", "?")), f"run {payload.get('run_id', '?')}"]
-        if live.get("url"):
-            ctx_bits.append(f"live share {live.get('status') or '?'}"
-                            f" (gated {'yes' if live.get('gated') else 'no'})")
-        ctx_bits.append(f"snapshot {payload.get('snapshot') or 'none'}")
-        lib = Path(cfg["library_dir"])
-        has_snapshot = bool(payload.get("snapshot_html"))
-        what = "offline snapshot + exports" if has_snapshot else "raw exports"
-        if not (assume_yes or ask(f"Save the {what} to {lib}?")):
-            print()
-            print("  decrypted: " + " | ".join(ctx_bits))
-            print("  not saved. Re-run with --save to write it, "
-                  "or --open to write and view.")
-            return True
-        entry, snapshot = library_write(cfg, payload)
-        if snapshot:
-            url = page_url(snapshot)
-            if open_browser:
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
-            show_result(url, " | ".join(ctx_bits), open_browser)
-        else:
-            note = payload.get("snapshot_note") or (
-                "pre-snapshot artifact: raw exports written, no embedded page"
-                if fmt != "osh-passive" else "snapshot was unavailable at export time")
-            show_result(page_url(entry), " | ".join(ctx_bits) + f" | {note}", False)
-        append_log(cfg, page_url(entry), " | ".join(ctx_bits))
-        return True
-
-    if kind == "meta":
-        live = payload.get("url")
-        artifact = payload.get("artifact")
-        if live:
-            ctx = (f"live share | {payload.get('repo', '?')} | "
-                   f"run {payload.get('run_id', '?')}"
-                   + (f" | share {payload.get('share_id')}"
-                      f" {payload.get('share_status') or '?'}"
-                      f" gated {'yes' if payload.get('share_gated') else 'no'}"
-                      if payload.get("share_id") else ""))
-            if open_browser:
-                try:
-                    webbrowser.open(live)
-                except Exception:
-                    pass
-            show_result(live, ctx, open_browser)
-        if artifact:
-            gh = find_gh()
-            token = gh_token(gh) if gh else os.environ.get("GITHUB_TOKEN")
-            if not token:
-                print("gh CLI/token needed to fetch the artifact - "
-                      "decrypt the artifact file manually")
-                return bool(live)
-            if not (assume_yes or ask(
-                    f"Download and decrypt the session artifact {artifact} "
-                    f"from {payload.get('repo')} run {payload.get('run_id')}?")):
-                print("artifact not downloaded. Re-run with --save to fetch and "
-                      "write it, --open to fetch and view it, or download it manually.")
-                return bool(live)
-            print(f"fetching artifact {artifact} from "
-                  f"{payload.get('repo')} run {payload.get('run_id')} ...")
-            try:
-                enc = fetch_artifact_enc(payload.get("repo", ""),
-                                         str(payload.get("run_id", "")),
-                                         artifact, token)
-            except (RuntimeError, Exception) as exc:
-                print(f"artifact fetch failed: {exc}")
-                return bool(live)
-            enc_text = enc.decode("utf-8", errors="replace")
-            m2 = BLOB2_RE.search(enc_text)
-            if not m2:
-                print("artifact does not contain an MRB2 blob")
-                return bool(live)
-            return handle_mrb2(m2, cfg, open_browser, assume_yes=True)
-        return bool(live)
-
-    print(f"unknown MRB2 payload kind: {kind}")
-    return False
 
 
 def decrypt_flow(text: str, cfg: dict, open_browser: bool,
@@ -660,9 +800,6 @@ def decrypt_flow(text: str, cfg: dict, open_browser: bool,
             return _present_archive(cfg, payload, None, open_browser, assume_yes)
         print(f"unknown MRB3 payload kind: {payload.get('kind') or payload.get('format')}")
         return False
-    m2 = BLOB2_RE.search(text)
-    if m2:
-        return handle_mrb2(m2, cfg, open_browser, assume_yes)
     blob, ctx = parse_input(text)
     if blob:
         key = Path(cfg["private_key_path"])
@@ -684,7 +821,7 @@ def decrypt_flow(text: str, cfg: dict, open_browser: bool,
         if cfg.get("persist"):
             append_log(cfg, url, ctx)
         return True
-    print("no MRB1/MRB2 blob found in the input")
+    print("no MRB1/MRB3 encrypted block found in the input")
     return False
 
 
@@ -739,85 +876,169 @@ def cmd_setup() -> int:
 
 
 # ----------------------------------------------------------------------------
-# run browser
+# run browser (annotations carry the live link; artifacts are optional)
 # ----------------------------------------------------------------------------
 
-def list_runs(gh: str, repo: str, limit: int = 15) -> list[dict]:
-    token = gh_token(gh)
-    data = json.loads(api_get(
-        f"https://api.github.com/repos/{repo}/actions/runs"
-        f"?per_page={limit}", token))
-    return data.get("workflow_runs", [])
+PAGE_SIZE = 30
 
 
-def runs_blobs(gh: str, repo: str, run_id: int) -> list[tuple[str, str]]:
-    """Returns [(blob-or-MRB2-text, context)] found in the run's logs."""
-    token = gh_token(gh)
-    raw = api_get(
-        f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/logs",
-        token)
-    found: list[tuple[str, str]] = []
-    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        for name in zf.namelist():
-            if not name.endswith(".txt"):
-                continue
-            text = zf.read(name).decode("utf-8", errors="replace")
-            for mm in BLOB3_RE.finditer(text):
-                found.append((mm.group(0), ""))
-                break
-            for mm in BLOB2_RE.finditer(text):
-                found.append((mm.group(0), ""))
-                break
-            for m in BLOB_RE.finditer(text):
-                ctx_m = CTX_RE.search(text)
-                found.append((f"MRB1.{m.group(1)}", ctx_m.group(1) if ctx_m else ""))
-    seen, out = set(), []
-    for b, c in found:
-        if b not in seen:
-            seen.add(b)
-            out.append((b, c))
-    return out
+def _when(run: dict) -> str:
+    created = str(run.get("created_at") or "")
+    return created[5:16].replace("T", " ")
+
+
+def _result(run: dict) -> str:
+    if run.get("status") != "completed":
+        return str(run.get("status") or "?")
+    return str(run.get("conclusion") or "?")
+
+
+def _open_url(url: str) -> None:
+    try:
+        webbrowser.open(url)
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+
+
+def show_run(cfg: dict, repo: str, run: dict, token: str,
+             open_browser: bool, assume_yes: bool = False) -> None:
+    """Live link first (annotations), then the downloadable artifacts."""
+    ui_rule(f"{run_thread_label(run)} · run #{run.get('run_number')} · {_result(run)}")
+    live_failed = False
+    try:
+        url = live_share_link(repo, run, token, cfg)
+    except Exception as exc:  # noqa: BLE001 - the archive path still works
+        print(f"live link unavailable: {exc}")
+        url = None
+        live_failed = True
+    if url:
+        ui_panel(url, "Live share (from the run's annotation)")
+        if open_browser or ui_confirm("Open the live share?", default=False):
+            _open_url(url)
+    elif not live_failed:
+        print("no live share annotation (passive-only run, or the share "
+              "was not created)")
+    try:
+        artifacts = run_artifacts(repo, run, token)
+    except Exception as exc:  # noqa: BLE001
+        print(f"artifacts unavailable: {exc}")
+        return
+    if not artifacts:
+        print("no downloadable artifacts (state expired or the export failed)")
+        return
+    ui_table("Artifacts", ["name", "size"],
+             [[a.get("name"), f"{int(a.get('size_in_bytes') or 0) / 1024:.0f} KB"]
+              for a in artifacts])
+    state = next((a for a in artifacts
+                  if str(a.get("name", "")).startswith("state-")), None)
+    snap = next((a for a in artifacts
+                 if str(a.get("name", "")).startswith("snapshot-")), None)
+    if state:
+        if assume_yes or ui_confirm(f"Download and decrypt {state['name']}?", default=False):
+            print(f"fetching {state['name']} ...")
+            try:
+                blob = fetch_artifact_blob(state["archive_download_url"], token)
+            except Exception as exc:  # noqa: BLE001
+                print(f"download failed: {exc}")
+                return
+            if blob[:4] == b"MRB3":
+                handle_mrb3_archive(blob, cfg, open_browser, True)
+            else:
+                decrypt_flow(blob.decode("utf-8", errors="replace"),
+                             cfg, open_browser, True)
+    elif snap:
+        if assume_yes or ui_confirm("Download and open the offline snapshot?", default=False):
+            try:
+                html = fetch_artifact_blob(snap["archive_download_url"], token)
+            except Exception as exc:  # noqa: BLE001
+                print(f"download failed: {exc}")
+                return
+            out = Path(cfg["library_dir"]) / "snapshots"
+            out.mkdir(parents=True, exist_ok=True)
+            target = out / (re.sub(r"[^A-Za-z0-9_.-]", "_", snap["name"]) + ".html")
+            target.write_bytes(html)
+            _open_url(page_url(target))
+            show_result(page_url(target), f"{repo} run #{run.get('run_number')} snapshot")
 
 
 def tui_browse(cfg: dict) -> None:
-    gh = find_gh()
-    if not gh:
-        print("gh CLI not found - the run browser needs it "
-              "(https://cli.github.com/)")
-        return
-    repo = gh_repo(gh)
+    repo = resolve_repo(cfg)
     if not repo:
-        print("not inside a GitHub repository (or gh is not authenticated)")
+        print("cannot resolve the repository: run inside a checkout, set "
+              "`repo` in config, or pass --repo owner/name")
         return
-    runs = list_runs(gh, repo)
-    if not runs:
-        print(f"no workflow runs found in {repo}")
-        return
-    print(f"\n  recent runs in {repo}:")
-    for i, r in enumerate(runs, 1):
-        print(f"  {i:2}) [{r.get('conclusion') or r.get('status', '?'):>8}] "
-              f"{r.get('name', '?')[:38]:<38} "
-              f"{r.get('created_at', '')[5:16].replace('T', ' ')}  "
-              f"#{r.get('run_number', '?')}")
-    sel = input("\n  run number to inspect (Enter = cancel): ").strip()
-    if not sel.isdigit() or not (1 <= int(sel) <= len(runs)):
-        return
-    run = runs[int(sel) - 1]
-    print(f"  fetching logs for "
-          f"{run.get('name')} #{run.get('run_number')} ...")
-    try:
-        blobs = runs_blobs(gh, repo, run["id"])
-    except Exception as exc:
-        print(f"  could not fetch logs: {exc}")
-        return
-    if not blobs:
-        print("  no encrypted share blobs found in this run's logs "
-              "(pre-filter era, or agent step never ran)")
-        return
-    for blob, _ in blobs:
-        if not decrypt_flow(blob, cfg, open_browser=False):
+    token, source = resolve_token(cfg)
+    ui_panel(f"{repo}\ntoken: {source}", "Run browser")
+    runs: list[dict] = []
+    api_page = 1
+    more_api = True
+    screen = 0
+    while True:
+        needed = (screen + 1) * PAGE_SIZE
+        if len(runs) < needed and more_api:
+            try:
+                page_runs, more_api = list_runs_page(repo, token, api_page)
+            except Exception as exc:  # noqa: BLE001
+                print(f"could not list runs: {exc}")
+                return
+            runs.extend(page_runs)
+            api_page += 1
+        chunk = runs[screen * PAGE_SIZE:(screen + 1) * PAGE_SIZE]
+        if not chunk:
+            print("no more runs")
+            return
+        rows = []
+        last_thread = None
+        for offset, run in enumerate(chunk):
+            number = screen * PAGE_SIZE + offset + 1
+            thread = run_thread_label(run)
+            rows.append([str(number),
+                         thread if thread != last_thread else "",
+                         run_lane(run), _when(run), _result(run),
+                         f"#{run.get('run_number')}"])
+            last_thread = thread
+        ui_table(f"Runs in {repo}", ["#", "thread", "lane", "when", "result", "run"], rows)
+        choice = ui_menu("select", [
+            ("<number>", "inspect a run (live link first)"),
+            ("m", "more"),
+            ("q", "back"),
+        ])
+        if choice in ("q", ""):
+            return
+        if choice == "m":
+            if len(runs) <= (screen + 1) * PAGE_SIZE and not more_api:
+                print("no more runs")
+            else:
+                screen += 1
             continue
-        input("[Enter] next: ")
+        if not choice.isdigit():
+            continue
+        index = int(choice)
+        if not (1 <= index <= len(chunk)):
+            print(f"pick 1-{len(chunk)}")
+            continue
+        show_run(cfg, repo, chunk[index - 1], token, open_browser=False)
+
+
+def cmd_run(cfg: dict, run_id: str, open_browser: bool) -> int:
+    repo = resolve_repo(cfg)
+    if not repo:
+        print("cannot resolve the repository: run inside a checkout, set "
+              "`repo` in config, or pass --repo owner/name")
+        return 1
+    token, source = resolve_token(cfg)
+    print(f"{repo} (token: {source})")
+    try:
+        run = _api_json(
+            f"https://api.github.com/repos/{repo}/actions/runs/{run_id}", token)
+    except Exception as exc:  # noqa: BLE001
+        print(f"could not read run {run_id}: {exc}")
+        return 1
+    if run.get("path") not in RUN_PATHS:
+        print(f"run {run_id} is {run.get('path') or 'not an archive lane'}; "
+              "only thread/compliance/guest runs carry sessions")
+    show_run(cfg, repo, run, token, open_browser, assume_yes=False)
+    return 0
 
 
 def cmd_library(cfg: dict) -> None:
@@ -839,28 +1060,20 @@ def cmd_library(cfg: dict) -> None:
 # TUI
 # ----------------------------------------------------------------------------
 
-MENU = """
-\N{BOX DRAWINGS LIGHT DOWN AND RIGHT}{line}\N{BOX DRAWINGS LIGHT DOWN AND LEFT}
-  Mirrobot Share Decryptor + Session Viewer
-\N{BOX DRAWINGS LIGHT UP AND RIGHT}{line}\N{BOX DRAWINGS LIGHT UP AND LEFT}
-  1) decrypt (blob / run summary paste)  4) browse workflow runs
-  2) view decryption log                 5) session library
-  3) settings                            6) setup / keygen
-  q) quit
-"""
-
-
 def read_paste() -> str:
-    print("paste the encrypted block (finish with an empty line):")
-    lines = []
+    print("paste the encrypted block (Enter decrypts as soon as it is complete):")
+    lines: list[str] = []
     while True:
         try:
             line = input()
         except EOFError:
             break
-        if line.strip() == "" and lines:
-            break
         lines.append(line)
+        text = "\n".join(lines)
+        if BLOB3_RE.search(text) or BLOB_RE.search(text):
+            break
+        if not line.strip() and lines:
+            break
     return "\n".join(lines)
 
 
@@ -893,12 +1106,15 @@ def tui_settings(cfg: dict) -> dict:
         print(f"  log file           : {cfg['log_path']}")
         print(f"  session cache days : {cfg.get('session_cache_days', 30)} (0 = keep forever)")
         print(f"  library dir        : {cfg['library_dir']}")
+        print(f"  github token       : {'set' if cfg.get('github_token') else 'not set'}")
+        print(f"  repo               : {cfg.get('repo') or '(auto: gh / git remote)'}")
         print(f"  config file        : {CONFIG_PATH}"
               + ("" if CONFIG_PATH.exists() else "  (not created yet)"))
         print()
         print("  1) toggle persist      2) set private key path")
         print("  3) set log path        4) set session cache days")
-        print("  5) set library dir     b) back")
+        print("  5) set library dir     6) set GitHub token")
+        print("  7) set repo            b) back")
         c = input("> ").strip().lower()
         if c == "1":
             cfg["persist"] = not cfg.get("persist", False)
@@ -929,6 +1145,16 @@ def tui_settings(cfg: dict) -> dict:
                 cfg["library_dir"] = v
                 save_config(cfg)
                 print("  saved")
+        elif c == "6":
+            v = ui_ask("GitHub token (input hidden; empty clears)", password=True).strip()
+            cfg["github_token"] = v
+            save_config(cfg)
+            print("  saved" if v else "  cleared")
+        elif c == "7":
+            v = input("  repo owner/name (empty = auto): ").strip()
+            cfg["repo"] = v
+            save_config(cfg)
+            print("  saved" if v else "  cleared")
         elif c in ("b", "q", ""):
             return cfg
 
@@ -936,8 +1162,15 @@ def tui_settings(cfg: dict) -> dict:
 def tui() -> None:
     cfg = load_config()
     while True:
-        print(MENU.format(line="\N{BOX DRAWINGS LIGHT HORIZONTAL}" * 42))
-        c = input("> ").strip().lower()
+        c = ui_menu("Mirrobot session decryptor", [
+            ("1", "decrypt a pasted blob (single Enter)"),
+            ("2", "view the decryption log"),
+            ("3", "settings (key, token, repo, library)"),
+            ("4", "browse runs (live link first)"),
+            ("5", "session library"),
+            ("6", "setup / keygen"),
+            ("q", "quit"),
+        ])
         if c == "1":
             tui_decrypt(cfg)
         elif c == "2":
@@ -957,28 +1190,6 @@ def tui() -> None:
 # ----------------------------------------------------------------------------
 # self-test
 # ----------------------------------------------------------------------------
-
-def mrb2_encrypt_for_test(payload: bytes, pub_pem: str) -> str:
-    """Mirror of export-session.py's encryptor (interop check)."""
-    import secrets as _secrets
-    key = _secrets.token_bytes(32)
-    iv = _secrets.token_bytes(16)
-    enc = subprocess.run(
-        [find_openssl(), "enc", "-aes-256-cbc", "-K", key.hex(), "-iv", iv.hex()],
-        input=payload, capture_output=True, check=True).stdout
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".pem", mode="w") as tf:
-        tf.write(pub_pem)
-        pubpath = tf.name
-    try:
-        wrap = subprocess.run(
-            [find_openssl(), "pkeyutl", "-encrypt", "-pubin", "-inkey", pubpath,
-             "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
-            input=key, capture_output=True, check=True).stdout
-    finally:
-        os.unlink(pubpath)
-    b = base64.b64encode
-    return f"MRB2.{b(wrap).decode()}.{b(iv).decode()}.{b(enc).decode()}"
-
 
 def self_test() -> bool:
     openssl = find_openssl()
@@ -1006,8 +1217,9 @@ def self_test() -> bool:
         b, ctx = parse_input(pasted)
         assert b == blob and ctx == "test/repo | PR #1", "parse mismatch"
 
-        # --- MRB2 round-trip, new osh-passive payload shape (interop with
-        # export-session.py's encryptor)
+        # --- library write smoke (sandboxed cfg, payload shape only)
+        cfg = dict(DEFAULTS)
+        cfg["library_dir"] = str(tdir / "lib")
         payload = {"format": "osh-passive", "v": 2, "repo": "t/r", "run_id": "42",
                    "session_id": "ses_TEST", "ts": "2026-11-01T00:00:00Z",
                    "live": {"id": "ab", "url": "https://w/s/ab", "status": "completed",
@@ -1018,42 +1230,12 @@ def self_test() -> bool:
                                "ses_CHILD": {"info": {"id": "ses_CHILD",
                                                       "parentID": "ses_TEST"}}},
                    "snapshot_html": "<!doctype html><title>snap</title>"}
-        wire = mrb2_encrypt_for_test(gzip.compress(json.dumps(payload).encode()), pub_pem)
-        m = BLOB2_RE.search(wire)
-        assert m, "MRB2 wire regex mismatch"
-        out = decrypt_mrb2(m, priv)
-        assert out["format"] == "osh-passive" and out["session_id"] == "ses_TEST"
-        assert set(out["exports"]) == {"ses_TEST", "ses_CHILD"}, "payload corruption"
-
-        # --- library write smoke (sandboxed cfg)
-        cfg = dict(DEFAULTS)
-        cfg["library_dir"] = str(tdir / "lib")
-        entry, snap = library_write(cfg, out)
+        entry, snap = library_write(cfg, payload)
         assert snap and snap.exists(), "snapshot not written"
         assert (entry / "meta.json").exists()
         assert (entry / "exports" / "ses_TEST.json").exists()
         assert (entry / "exports" / "ses_CHILD.json").exists()
         assert "snap" in snap.read_text(encoding="utf-8")
-
-        # --- legacy items-only payload still lands honestly (no render)
-        legacy = {"v": 2, "kind": "session", "repo": "t/r", "run_id": "41",
-                  "session_id": "ses_OLD", "data": [{"type": "session",
-                                                     "data": {"id": "ses_OLD"}}]}
-        wire2 = mrb2_encrypt_for_test(gzip.compress(json.dumps(legacy).encode()), pub_pem)
-        out2 = decrypt_mrb2(BLOB2_RE.search(wire2), priv)
-        entry2, snap2 = library_write(cfg, out2)
-        assert snap2 is None and (entry2 / "items.json").exists(), \
-            "legacy payload handling"
-
-        # --- meta payload parse (fields the summary blob carries)
-        meta = {"v": 2, "kind": "meta", "repo": "t/r", "run_id": "42",
-                "session_id": "ses_TEST", "artifact": "session-42.enc",
-                "url": "https://w/s/ab", "share_id": "ab",
-                "share_status": "completed", "share_gated": True,
-                "snapshot": "online"}
-        wire3 = mrb2_encrypt_for_test(json.dumps(meta).encode(), pub_pem)
-        out3 = decrypt_mrb2(BLOB2_RE.search(wire3), priv)
-        assert out3["share_id"] == "ab" and out3["share_gated"] is True
 
         # --- MRB3 archive + meta round-trip (current format)
         state_key = subprocess.run([openssl, "rand", "-hex", "64"], check=True,
@@ -1075,16 +1257,18 @@ def self_test() -> bool:
         assert out4["format"] == "mirrobot-archive" and out4["meta"]["lane"] == "review"
         entry3, snap3 = library_write(cfg3, out4, "<!doctype html><title>s3</title>")
         assert snap3 and (entry3 / "exports" / "ses_M3.json").exists(), "MRB3 library write"
-        meta3 = {"v": 3, "kind": "meta", "repo": "t/r", "run_id": "43",
-                 "lane": "review", "thread": "pr-9", "artifact": "state-review-pr-9-43-1.enc",
-                 "snapshot_artifact": "snapshot-review-pr-9-43-1.enc",
-                 "live": {"url": "https://w/s/ab", "status": "completed", "gated": True}}
         wire5 = "MRB3." + base64.b64encode(
-            mrb3.seal(json.dumps(meta3).encode(), pub_pem)).decode()
+            mrb3.seal(json.dumps({"v": 3, "kind": "meta", "run_id": "43"}).encode(),
+                      pub_pem)).decode()
         assert BLOB3_RE.search(wire5), "MRB3 wire regex mismatch"
 
-        print("self-test: OK (MRB1, MRB2 interop, MRB3 archive + meta, "
-              "library write, legacy payload)")
+        # --- run-name grouping (the decryptor relies on it for threads)
+        assert run_thread_label({"name": "Thread turn · pr #32 · mention"}) == "PR #32"
+        assert run_thread_label({"name": "Compliance check · PR #32"}) == "PR #32"
+        assert run_thread_label({"name": "Guest reply · owner/repo #5"}) == "owner/repo #5"
+
+        print("self-test: OK (MRB1, MRB3 archive + meta, library write, "
+              "run-name grouping)")
         return True
 
 
@@ -1093,29 +1277,47 @@ def self_test() -> bool:
 # ----------------------------------------------------------------------------
 
 def main(argv: list[str]) -> int:
-    if "--self-test" in argv:
+    global TOKEN_OVERRIDE, REPO_OVERRIDE
+    args = argv[1:]
+    rest: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--token", "--repo"):
+            value = args[index + 1] if index + 1 < len(args) else ""
+            if arg == "--token":
+                TOKEN_OVERRIDE = value
+            else:
+                REPO_OVERRIDE = value
+            index += 2
+            continue
+        rest.append(arg)
+        index += 1
+    if "--self-test" in rest:
         return 0 if self_test() else 1
     # --file <path>: read input (e.g. a downloaded session-*.enc artifact)
     # from a file instead of argv (large artifacts exceed arg limits).
-    if argv[1:3] and argv[1] == "--file":
-        path = Path(argv[2])
+    if rest[:1] == ["--file"] and len(rest) >= 2:
+        path = Path(rest[1])
         if not path.exists():
             print(f"file not found: {path}")
             return 1
-        want_open = "--open" in argv
+        want_open = "--open" in rest
         raw = path.read_bytes()
         if raw[:4] == b"MRB3":
             ok = handle_mrb3_archive(raw, load_config(), want_open, True)
         else:
             ok = decrypt_flow(raw.decode("utf-8", errors="replace"),
                               load_config(), want_open,
-                              want_open or "--save" in argv)
+                              want_open or "--save" in rest)
         return 0 if ok else 1
-    want_open = "--open" in argv
-    want_save = "--save" in argv
-    args = [a for a in argv[1:] if a not in ("--open", "--save")]
+    want_open = "--open" in rest
+    want_save = "--save" in rest
+    args = [a for a in rest if a not in ("--open", "--save")]
     if args and args[0] == "setup":
         return cmd_setup()
+    if args and args[0] == "run" and len(args) >= 2:
+        return cmd_run(load_config(), args[1], want_open)
     if args and args[0] == "library":
         cmd_library(load_config())
         return 0
@@ -1132,9 +1334,15 @@ def main(argv: list[str]) -> int:
                 value = int(value)
             cfg[key] = value
             save_config(cfg)
-            print(f"saved {key} = {value} -> {CONFIG_PATH}")
+            if key == "github_token":
+                print(f"saved github_token (value hidden) -> {CONFIG_PATH}")
+            else:
+                print(f"saved {key} = {value} -> {CONFIG_PATH}")
             return 0
-        print(json.dumps(cfg, indent=2))
+        shown = dict(cfg)
+        if shown.get("github_token"):
+            shown["github_token"] = "***"
+        print(json.dumps(shown, indent=2))
         return 0
     if args:
         ok = decrypt_flow(" ".join(args), load_config(), want_open,
