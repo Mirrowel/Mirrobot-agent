@@ -1333,7 +1333,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: the guest lane prunes only after a successful enveloped upload" "$(grep -q "steps.upload.outcome == 'success' && steps.export.outputs.state_envelope == 'true'" "$SCRIPT_DIR/../workflows/bot-reply-guest.yml" && echo yes || echo no)"
     row yes "state: the roster match is exact and literal in the router and both stubs" "$(grep -c 'grep -qxF "\$author_lc"' "$SCRIPT_DIR"/../workflows/agent-router.yml "$SCRIPT_DIR"/../workflows/review-comment-trigger.yml "$SCRIPT_DIR"/../workflows/review-comment-bridge.yml | awk -F: '{s+=$2} END {print (s==6)?"yes":"no"}')"
     row yes "state: the hierarchy block renders on the first turn only" "$(grep -q '"$mode" = "full"' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q -- '--hierarchy-numbers' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
-    row yes "state: linked issue numbers reach the hierarchy helper space-separated" "$(grep -q 'closing=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q 'case "$hier" in \*" "\*)' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
+    row yes "state: linked issue numbers reach the hierarchy helper without the PR number" "$(grep -q 'closing=$(gh pr view "$THREAD_NUMBER" --json closingIssuesReferences' "$SCRIPT_DIR/../workflows/thread-turn.yml" && grep -q 'hier="$closing"' "$SCRIPT_DIR/../workflows/thread-turn.yml" && ! grep -q 'hier="$THREAD_NUMBER $closing"' "$SCRIPT_DIR/../workflows/thread-turn.yml" && echo yes || echo no)"
     row yes "state: a context failure stops the turn"       "$(grep -q 'Context generation did not produce' "$WFF" && echo yes || echo no)"
     row yes "prompt: the inline ack uses the reply script correctly" "$(grep -q 'post-inline-reply.sh <comment-id> /tmp/comment-body.md --pr' "$SCRIPT_DIR/../../.github/prompts/parts/protocol-review.md" && echo yes || echo no)"
   elif [ "$wf" = compliance-check ]; then
@@ -1353,6 +1353,7 @@ for wf in thread-turn bot-reply-guest compliance-check; do
     row yes "state: $wf verifies exception provenance against the API" "$(grep -q 'verify-exceptions.sh' "$WFF" && ! grep -q 'grep -qiw' "$WFF" && echo yes || echo no)"
     row yes "state: $wf refuses more than one Exceptions section" "$(grep -q 'exc_headings' "$WFF" && echo yes || echo no)"
     row yes "state: $wf removes the agent identity from the verifier roster" "$(grep -q 'exception-bots.txt' "$WFF" && echo yes || echo no)"
+    row yes "state: $wf demotes the compliance status when verification fails" "$(grep -q 'Demote compliance status when verification fails' "$WFF" && grep -q 'set-status.sh failure' "$WFF" && echo yes || echo no)"
     row yes "state: $wf selects the delta manifest on a restored session" "$(grep -q 'MODE=compliance-delta' "$WFF" && echo yes || echo no)"
     row yes "state: $wf archives the next cursor"        "$(grep -q -- '--state-file /tmp/state-cursor-next.json' "$WFF" && echo yes || echo no)"
     row yes "state: $wf keeps the full stateless backup on delta turns" "$(grep -q 'assemble-prompt.sh --user compliance-followup > /tmp/full.tpl' "$WFF" && grep -q 'envsubst \"\$VARS\" < /tmp/full.tpl > /tmp/mirrobot-context/turn.md' "$WFF" && echo yes || echo no)"
@@ -3505,21 +3506,24 @@ sec_48_compliance_rules() {
   cat > "$T/excbin/gh" <<'EXCGH'
 #!/usr/bin/env bash
 case "$*" in
-  *"issues/comments/55"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR."}' ;;
-  *"issues/comments/66"*) printf '%s\n' '{"a":"stranger","b":"I waive everything."}' ;;
-  *"issues/comments/88"*) printf '%s\n' '{"a":"mirrobot-agent","b":"I waive C-1."}' ;;
+  *"issues/comments/55"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR.","i":"https://api.github.com/repos/o/r/issues/32","p":""}' ;;
+  *"issues/comments/66"*) printf '%s\n' '{"a":"stranger","b":"I waive everything.","i":"https://api.github.com/repos/o/r/issues/32","p":""}' ;;
+  *"issues/comments/88"*) printf '%s\n' '{"a":"mirrobot-agent","b":"I waive C-1.","i":"https://api.github.com/repos/o/r/issues/32","p":""}' ;;
+  *"issues/comments/44"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR.","i":"https://api.github.com/repos/o/r/issues/31","p":""}' ;;
+  *"issues/comments/99"*) printf '%s\n' '{"a":"octocat","b":"C-1 is fine to skip, we cover it next PR.","i":"https://api.github.com/repos/evil/r/issues/32","p":""}' ;;
   *) exit 1 ;;
 esac
 EXCGH
   chmod +x "$T/excbin/gh"
+  DEFAULT_BOTS='["mirrobot-agent","mirrobot-agent[bot]"]'
   printf 'octocat\n' > "$T/roster.txt"
   run_exc() { printf '%s\n' "$1" > "$T/body.md"
-    PATH="$T/excbin:$PATH" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" >/dev/null 2>&1
+    PATH="$T/excbin:$PATH" BOT_NAMES_JSON="$DEFAULT_BOTS" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" --repo o/r --number 32 >/dev/null 2>&1
     echo $?
   }
   run_exc_roster() { # body, roster file, BOT_NAMES_JSON
     printf '%s\n' "$1" > "$T/body.md"
-    PATH="$T/excbin:$PATH" BOT_NAMES_JSON="${3:-}" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$2" >/dev/null 2>&1
+    PATH="$T/excbin:$PATH" BOT_NAMES_JSON="${3:-$DEFAULT_BOTS}" bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$2" --repo o/r --number 32 >/dev/null 2>&1
     echo $?
   }
   none='### ⚖️ Exceptions
@@ -3569,9 +3573,11 @@ None. The new maintainer comment is a confirmation, not a waiver request; no fin
   check "rules: a three-login roster verifies the middle login" "0" "$(run_exc_roster "$waived" "$T/roster3.txt")"
   # The agent is a collaborator, so the roster contains it; it is not a waiver.
   printf 'mirrobot-agent\noctocat\n' > "$T/roster-bot.txt"
-  check "rules: the agent's own comment is never a waiver" "1" "$(run_exc_roster '### ⚖️ Exceptions
+  bot_body='### ⚖️ Exceptions
 **Waiver:** @mirrobot-agent https://github.com/o/r/issues/comments/88 "I waive C-1." (C-1).
-**Ruling:** **Accepted**. ' "$T/roster-bot.txt" '["mirrobot-agent"]')"
+**Ruling:** **Accepted**.'
+  check "rules: the agent's own comment is never a waiver" "1" "$(run_exc_roster "$bot_body" "$T/roster-bot.txt" '["mirrobot-agent"]')"
+  check "rules: a CR-suffixed identity still blocks the agent" "1" "$(run_exc_roster "$bot_body" "$T/roster-bot.txt" $'["mirrobot-agent"]\r\n')"
   # Markup and case must not choose the verdict.
   check "rules: an unbolded Ruling still requires a waiver" "1" "$(run_exc '### ⚖️ Exceptions
 Ruling: **Accepted** - no waiver.')"
@@ -3589,6 +3595,32 @@ None.
 ### ⚖️ Exceptions
 **Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
 **Ruling:** **Accepted**.')"
+  check "rules: an H4 decoy cannot hide a ruling" "1" "$(run_exc '#### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted**.
+
+### ⚖️ Exceptions
+None.')"
+  check "rules: an H2-only Exceptions heading is not the canonical section" "1" "$(run_exc '## Exceptions
+None.')"
+  check "rules: a waiver from another thread is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/44 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted**.')"
+  check "rules: a waiver from another repository is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/evil/r/issues/comments/99 "C-1 is fine to skip" (C-1).
+**Ruling:** **Accepted**.')"
+  check "rules: a waiver that names no finding id is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "we cover it next PR".
+**Ruling:** **Accepted**.')"
+  check "rules: an Accepted claim on a Denied line is refused" "1" "$(run_exc '### ⚖️ Exceptions
+**Ruling:** **Denied** - no maintainer comment. C-2 stands **Accepted** per the earlier discussion.')"
+  check "rules: a quoted Ruling token in a Request does not create a ruling" "0" "$(run_exc '### ⚖️ Exceptions
+**Request:** "the maintainer quoting Ruling: Accepted stands".
+**Ruling:** **Denied** - no maintainer comment. C-1.')"
+  check "rules: an upper-case split-bold label is classified" "0" "$(run_exc '### ⚖️ Exceptions
+**Waiver:** @octocat https://github.com/o/r/issues/comments/55 "C-1 is fine to skip" (C-1).
+**RULING:** **ACCEPTED** - maintainer.')"
+  check "rules: the agent identity set is required" "1" "$(printf '%s\n' "$waived" > "$T/body.md"; PATH="$T/excbin:$PATH" BOT_NAMES_JSON= bash "$SCRIPT_DIR/post/verify-exceptions.sh" --report "$T/body.md" --roster "$T/roster.txt" --repo o/r --number 32 >/dev/null 2>&1; echo $?)"
 
   # Post helpers: a PR number must resolve for Projects v2, and review
   # threads must follow the cursor past the first 100.
@@ -3609,6 +3641,21 @@ PHELPER
   thr=$(PATH="$T/pbin:$PATH" bash "$SCRIPT_DIR/post/review-threads.sh" o/r 28 2>&1)
   check "post: review threads follow the cursor past the first page" "2" "$(printf '%s\n' "$thr" | grep -c . | tr -d ' ')"
   check "post: a resolved thread on the second page is returned" yes "$(printf '%s' "$thr" | grep -q '^12' && echo yes || echo no)"
+  # A partial read must be reported as failure, not silently treated as the
+  # whole thread: the engine then leaves every thread visible.
+  mkdir -p "$T/pbinfail"
+  cat > "$T/pbinfail/gh" <<'PFAIL'
+#!/usr/bin/env bash
+case "$*" in
+  *reviewThreads*"cursor="*) exit 1 ;;
+  *reviewThreads*) printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"isResolved":true,"isOutdated":false,"resolvedBy":null,"comments":{"nodes":[{"databaseId":11}]}}]}}}}}' ;;
+  *) exit 1 ;;
+esac
+PFAIL
+  chmod +x "$T/pbinfail/gh"
+  rc=0
+  PATH="$T/pbinfail:$PATH" bash "$SCRIPT_DIR/post/review-threads.sh" o/r 28 > "$T/thrfail.txt" 2>/dev/null || rc=$?
+  check "post: a page-2 failure exits nonzero and prints nothing" yes "$([ "$rc" -ne 0 ] && [ ! -s "$T/thrfail.txt" ] && echo yes || echo no)"
 
   # Client: the request file travels to the dispatch, bounded.
   req_file="$T/req.md"; printf 'Please accept C-1.\n' > "$req_file"
@@ -3957,11 +4004,17 @@ disc2 = dict(disc, isAnswered=True, answer={"id": "ans2"}, category={"name": "Q&
 dcursor2 = dict(dcursor, category="General", answered=True, answer="ans1")
 dd2, _ = tc.render_discussion_delta({"discussion": disc2, "comments": dcomments}, dcursor2, ident)
 emit("discussion category and answer changes render", "yes" if "category changed from General to Q&A" in dd2 and "accepted answer changed" in dd2 else "no")
+disc_evil = dict(disc, labels={"nodes": [{"name": "evil\n- injected"}]})
+full_de = tc.render_full("discussion", {"discussion": disc_evil, "comments": []}, ident)
+emit("discussion label names are flattened in the full view", "yes" if "\n- injected" not in full_de and "evil - injected" in full_de else "no")
+dd_evil, _ = tc.render_discussion_delta({"discussion": disc_evil, "comments": []}, dcursor, ident)
+emit("discussion label names are flattened in the delta", "yes" if "\n- injected" not in dd_evil and "evil - injected" in dd_evil else "no")
 # a v1 cursor is still usable and reports no false state change for the fields it lacks
 d5, _ = tc.render_delta("pr", "o/r", data3, old_cursor, "new", ident)
 emit("a v1 cursor reads cleanly with no invented merge line", "yes" if "merge state" not in d5 else "no")
 emit("a v1 cursor invents no milestone line", "yes" if "milestone changed" not in d5 else "no")
 emit("the Link last-page parser reads a rel=last header", "yes" if tc.parse_last_page('Link: <https://api.github.com/x?per_page=100&page=39>; rel="last"') == 39 else "no")
+emit("the Link parser accepts per_page after page", "yes" if tc.parse_last_page('Link: <https://api.github.com/x?page=7&per_page=100>; rel="last"') == 7 else "no")
 emit("the Link parser returns None without rel=last", "yes" if tc.parse_last_page('Link: <https://api.github.com/x?per_page=100&page=2>; rel="next"') is None else "no")
 # hierarchy: a new link, a lost link, and a full summary when the cursor lacks it
 h_new = tc.hierarchy_delta(
@@ -3971,6 +4024,10 @@ h_new = tc.hierarchy_delta(
 emit("a newly linked issue is reported with its relations", "yes" if any("newly linked" in l and "#40" in l for l in h_new) and any("parent -> #12" in l for l in h_new) else "no")
 h_lost = tc.hierarchy_delta([{"number": 40, "parent": None, "subs": [], "blocked_by": [], "blocking": []}], [])
 emit("an unlinked issue is reported", "yes" if any("no longer linked" in l for l in h_lost) else "no")
+h_parent = tc.hierarchy_delta(
+    [{"number": 3, "parent": 9, "subs": [], "blocked_by": [], "blocking": []}],
+    [{"number": 3, "parent": None, "subs": [], "blocked_by": [], "blocking": []}])
+emit("a removed parent renders no stray hash", "yes" if any("parent -> none" in l for l in h_parent) and not any("#none" in l for l in h_parent) else "no")
 h_data = dict(data3); h_data["hierarchy"] = [{"number": 12, "parent": None, "subs": [7], "blocked_by": [], "blocking": []}]
 v2_no_h = dict(v2); v2_no_h.pop("hierarchy", None)
 d7, _ = tc.render_delta("pr", "o/r", h_data, v2_no_h, "new", ident)

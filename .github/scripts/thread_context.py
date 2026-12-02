@@ -348,7 +348,7 @@ def fetch_newest_comments(path: str, total: int | None,
 
 def parse_last_page(text: str) -> int | None:
     """The last page number from a Link header, or None."""
-    match = re.search(r'[?&]page=(\d+)>;\s*rel="last"', text or "")
+    match = re.search(r'[?&]page=(\d+)(?:&[^>]*)?>;\s*rel="last"', text or "")
     return int(match.group(1)) if match else None
 
 
@@ -736,7 +736,7 @@ def render_full(kind: str, data: dict, ident: Identities,
     truncated = data.get("truncated") or {}
     if kind == "discussion":
         disc = data["discussion"]
-        labels = ", ".join(n.get("name") or "" for n in
+        labels = ", ".join(flat(n.get("name"), 60) for n in
                            ((disc.get("labels") or {}).get("nodes") or [])) or "none"
         category = disc.get("category") or {}
         answerable = "yes" if category.get("isAnswerable") else "no"
@@ -1335,7 +1335,8 @@ def hierarchy_delta(old: list, new: list) -> list[str]:
             lines.append(f"- #{num} no longer linked")
             continue
         if a["parent"] != b["parent"]:
-            lines.append(f"- #{num} parent -> #{b['parent'] if b['parent'] else 'none'}")
+            target = f"#{b['parent']}" if b["parent"] else "none"
+            lines.append(f"- #{num} parent -> {target}")
         for name, key in (("sub-issue", "subs"), ("blocked by", "blocked_by"), ("blocks", "blocking")):
             for n in sorted(b[key] - a[key]):
                 lines.append(f"- #{num} {name} added: #{n}")
@@ -1367,9 +1368,9 @@ def render_discussion_delta(data: dict, cursor: dict, ident: Identities,
     added = sorted(set(now_labels) - set(old_labels))
     removed = sorted(set(old_labels) - set(now_labels))
     if added:
-        meta.append("- labels added: " + ", ".join(added))
+        meta.append("- labels added: " + ", ".join(flat(x, 60) for x in added))
     if removed:
-        meta.append("- labels removed: " + ", ".join(removed))
+        meta.append("- labels removed: " + ", ".join(flat(x, 60) for x in removed))
     old_state = cursor.get("state") or "open"
     new_state = "closed" if disc.get("closed") else "open"
     if old_state != new_state:
