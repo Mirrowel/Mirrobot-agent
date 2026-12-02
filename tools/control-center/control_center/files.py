@@ -1,8 +1,9 @@
-"""Editable public configuration files.
+"""Editable repository settings files.
 
-Only public sources are listed here. Secret-bearing files (the OpenCode
-config, the OpenShare live config, tokens and keys) are edited through the
-Secrets and OpenShare screens and never rendered as text.
+Only the two settings files live here: the label palette and the compliance
+rule index. Prompt prose, rule documents and workflows are edited in an IDE.
+The validators mirror the runtime checkers (render-labels.sh and
+compliance-rules.py) so the control center cannot save a file a run rejects.
 """
 
 from __future__ import annotations
@@ -15,12 +16,22 @@ from .config import Config
 
 LABELS_PATH = ".github/labels.txt"
 COMPLIANCE_PATH = ".github/compliance.toml"
-PROMPTS_DIR = ".github/prompts"
-PROMPTS_PARTS = ".github/prompts/parts"
-SECURITY_BRIEFS = (
-    ".github/prompts/security-brief.md",
-    ".github/prompts/security-brief-guest.md",
+LABEL_CLASSES = (
+    "kind",
+    "flag",
+    "severity",
+    "value",
+    "risk",
+    "ai",
+    "waiting",
+    "resolution",
+    "decision",
+    "contribution",
+    "automation",
 )
+MAINTAINER_CLASSES = {"decision", "contribution", "automation"}
+MAX_DOCUMENT_BYTES = 200_000
+MAX_DOCUMENTS = 32
 
 
 class FileError(RuntimeError):
@@ -28,8 +39,19 @@ class FileError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Label:
+    """One palette row."""
+
+    name: str
+    color: str
+    cls: str
+    who: str
+    description: str
+
+
+@dataclass(frozen=True)
 class EditableFile:
-    """One public file the Files screen can edit."""
+    """One settings file the Repo screen can edit."""
 
     path: str
     title: str
@@ -38,49 +60,48 @@ class EditableFile:
     docs: str = ""
 
 
-def validate_labels(text: str) -> None:
-    """Validate the five-field label palette."""
-    for line in text.splitlines():
-        line = line.strip()
+def parse_labels(text: str) -> list[Label]:
+    """Parse and validate the palette exactly as render-labels.sh does."""
+    seen: set[str] = set()
+    rows: list[Label] = []
+    for raw in text.replace("\r", "").split("\n"):
+        line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        parts = line.split("|")
+        parts = raw.split("|")
         if len(parts) != 5:
-            raise FileError(f"labels line must have 5 fields: {line[:60]}")
-        name, color, description = parts[0].strip(), parts[1].lstrip("#"), parts[4]
-        if not name:
-            raise FileError(f"labels line has no name: {line[:60]}")
+            raise FileError(f"want name|color|class|who|description: {line[:60]}")
+        name, color, cls, who, description = parts
+        if name != name.strip():
+            raise FileError(f"name has leading or trailing whitespace: {name}")
+        if name in seen:
+            raise FileError(f"duplicate label name: {name}")
+        seen.add(name)
         if len(color) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in color):
-            raise FileError(f"{name}: color must be six hex characters")
+            raise FileError(f"{name}: color must be six hex digits without '#'")
+        if cls not in LABEL_CLASSES:
+            raise FileError(f"{name}: unknown class {cls!r}; one of {', '.join(LABEL_CLASSES)}")
+        if who not in {"agent", "maintainer"}:
+            raise FileError(f"{name}: who must be agent or maintainer")
+        if (cls in MAINTAINER_CLASSES) != (who == "maintainer"):
+            raise FileError(
+                f"{name}: only {', '.join(sorted(MAINTAINER_CLASSES))} labels belong to the maintainer"
+            )
+        if not description:
+            raise FileError(f"{name}: empty description")
         if len(description) > 100:
-            raise FileError(f"{name}: description is over GitHub's 100-character limit")
+            raise FileError(f"{name}: description over 100 characters")
+        rows.append(Label(name, color, cls, who, description))
+    return rows
 
 
-def compliance_documents(config: Config) -> list[tuple[str, str]]:
-    """Return (name, repository-relative path) for the configured rule documents."""
-    path = config.repo_root / COMPLIANCE_PATH
-    if not path.exists():
-        return []
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        return []
-    documents = data.get("document")
-    if not isinstance(documents, list):
-        return []
-    result: list[tuple[str, str]] = []
-    for document in documents:
-        if not isinstance(document, dict):
-            continue
-        name = document.get("name")
-        rule_path = document.get("path")
-        if isinstance(name, str) and isinstance(rule_path, str):
-            result.append((name, rule_path))
-    return result
+def validate_labels(text: str) -> None:
+    """Validate the palette; raises FileError on the first problem."""
+    parse_labels(text)
 
 
 def validate_compliance(text: str, repo_root: Path) -> None:
-    """Validate the compliance document list and that every rule file exists."""
+    """Validate the rule index exactly as compliance-rules.py does."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -88,94 +109,66 @@ def validate_compliance(text: str, repo_root: Path) -> None:
     documents = data.get("document")
     if not isinstance(documents, list) or not documents:
         raise FileError("at least one [[document]] is required")
+    if len(documents) > MAX_DOCUMENTS:
+        raise FileError(f"more than {MAX_DOCUMENTS} documents")
     names: set[str] = set()
+    root = repo_root.resolve()
     for index, document in enumerate(documents, 1):
         if not isinstance(document, dict):
-            raise FileError(f"document {index} must be a table")
+            raise FileError(f"document #{index} is not a table")
         name = document.get("name")
         if not isinstance(name, str) or not name.strip():
-            raise FileError(f"document {index}: name is required")
+            raise FileError(f"document #{index} has no name")
         if name in names:
-            raise FileError(f"document name is duplicated: {name}")
+            raise FileError(f"duplicate document name: {name}")
         names.add(name)
         rule_path = document.get("path")
+        has_path = isinstance(rule_path, str) and rule_path.strip() != ""
         instructions = document.get("instructions")
-        if rule_path is None and instructions is None:
-            raise FileError(f"{name}: path or instructions is required")
-        if rule_path is not None:
-            if not isinstance(rule_path, str):
-                raise FileError(f"{name}: path must be a string")
-            candidate = Path(rule_path)
-            if candidate.is_absolute() or ".." in candidate.parts:
-                raise FileError(f"{name}: path must be repository-relative without ..")
-            if not (repo_root / candidate).is_file():
-                raise FileError(f"{name}: rule file not found: {rule_path}")
-        if instructions is not None and not isinstance(instructions, str):
-            raise FileError(f"{name}: instructions must be a string")
-        apply_to = document.get("apply_to")
-        if apply_to is not None and (
-            not isinstance(apply_to, list) or any(not isinstance(item, str) for item in apply_to)
+        has_inline = isinstance(instructions, str) and instructions.strip() != ""
+        if has_path == has_inline:
+            raise FileError(f"{name}: needs exactly one of path or instructions")
+        apply_to = document.get("apply_to", [])
+        if not isinstance(apply_to, list) or not all(
+            isinstance(item, str) and item.strip() for item in apply_to
         ):
-            raise FileError(f"{name}: apply_to must be a list of strings")
+            raise FileError(f"{name}: apply_to must be a list of non-empty globs")
+        if has_path:
+            if rule_path.startswith(("/", "\\")) or ":" in rule_path:
+                raise FileError(f"{name}: path must be repository-relative: {rule_path!r}")
+            path = (root / rule_path).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError as exc:
+                raise FileError(f"{name}: path escapes the repository: {rule_path}") from exc
+            if not path.is_file():
+                raise FileError(f"{name}: rule document not found: {rule_path}")
+            if path.stat().st_size > MAX_DOCUMENT_BYTES:
+                raise FileError(f"{name}: rule document over {MAX_DOCUMENT_BYTES} bytes")
 
 
 def editable_files(config: Config) -> list[EditableFile]:
-    """Return every public configuration file, with compliance and prompt files."""
-    files = [
+    """Return the two settings files the Repo screen edits."""
+    return [
         EditableFile(
             LABELS_PATH,
             "Label palette",
             "labels",
-            "The whole label system: name|color|class|who|description.",
+            "One line per label: name|color|class|who|description.",
             "docs/customization.md#the-label-palette",
         ),
         EditableFile(
             COMPLIANCE_PATH,
-            "Compliance rule index",
+            "Compliance rules",
             "compliance",
             "Names and scopes the compliance rule documents.",
             "docs/workflows/compliance-check.md",
         ),
     ]
-    for name, path in compliance_documents(config):
-        files.append(
-            EditableFile(
-                path,
-                f"Rule: {name}",
-                "markdown",
-                "Compliance rule document.",
-                "docs/workflows/compliance-check.md",
-            )
-        )
-    parts = config.repo_root / PROMPTS_PARTS
-    if parts.is_dir():
-        for path in sorted(parts.glob("*.md")):
-            rel = path.relative_to(config.repo_root).as_posix()
-            files.append(
-                EditableFile(
-                    rel,
-                    f"Prompt part: {path.stem}",
-                    "markdown",
-                    "Agent standing instruction part.",
-                    "docs/customization.md#prompts",
-                )
-            )
-    for rel in SECURITY_BRIEFS:
-        if (config.repo_root / rel).is_file():
-            files.append(
-                EditableFile(
-                    rel,
-                    f"Prompt brief: {Path(rel).stem}",
-                    "markdown",
-                    "Security brief loaded by the agent lanes.",
-                    "docs/customization.md#prompts",
-                )
-            )
-    return files
 
 
 def read_file(entry: EditableFile, config: Config) -> str:
-    """Read one editable file; a missing file reads as empty."""
+    """Read one settings file; a missing file reads as empty."""
     path = config.repo_root / entry.path
     if not path.exists():
         return ""
@@ -185,12 +178,17 @@ def read_file(entry: EditableFile, config: Config) -> str:
         raise FileError(f"cannot read {entry.path}: {exc}") from exc
 
 
-def write_file(entry: EditableFile, text: str, config: Config) -> Path:
-    """Validate and write one editable file."""
+def validate_file(entry: EditableFile, text: str, config: Config) -> None:
+    """Validate one settings file without writing it."""
     if entry.kind == "labels":
         validate_labels(text)
     elif entry.kind == "compliance":
         validate_compliance(text, config.repo_root)
+
+
+def write_file(entry: EditableFile, text: str, config: Config) -> Path:
+    """Validate and write one settings file."""
+    validate_file(entry, text, config)
     path = config.repo_root / entry.path
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,11 +196,3 @@ def write_file(entry: EditableFile, text: str, config: Config) -> Path:
     except OSError as exc:
         raise FileError(f"cannot write {entry.path}: {exc}") from exc
     return path
-
-
-def validate_file(entry: EditableFile, text: str, config: Config) -> None:
-    """Validate one editable file without writing it."""
-    if entry.kind == "labels":
-        validate_labels(text)
-    elif entry.kind == "compliance":
-        validate_compliance(text, config.repo_root)

@@ -192,6 +192,13 @@ class Gh:
         self._run(["variable", "delete", name, "--repo", self.repo], write=True)
         return self._record("variable", name, "deleted")
 
+    def secret_delete(self, name: str) -> Action:
+        """Delete one secret. The only way to retire a value; it cannot be read back."""
+        if self.dry_run:
+            return self._record("secret", name, "would delete")
+        self._run(["secret", "delete", name, "--repo", self.repo], write=True)
+        return self._record("secret", name, "deleted")
+
     def label_create(self, name: str, color: str, description: str) -> Action:
         """Create one label."""
         if self.dry_run:

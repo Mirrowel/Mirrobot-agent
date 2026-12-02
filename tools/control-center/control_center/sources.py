@@ -10,8 +10,6 @@ import json
 import math
 import re
 import secrets
-import subprocess
-import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -175,30 +173,19 @@ def _pem_head(raw: str) -> str:
 
 
 def _permission_drift(repo_root: Path, value: str) -> list[str]:
-    script = repo_root / ".github" / "actions" / "bot-setup" / "permission-drift.py"
-    example = script.with_name("permissions.example.json")
-    if not script.exists() or not example.exists():
+    """Describe every rule the live profile lets through where the example denies."""
+    from . import permissions
+
+    try:
+        block = json.loads(value).get("permission", {})
+        loosened = permissions.compare(repo_root, block if isinstance(block, dict) else {})
+    except (permissions.PermissionError_, ValueError):
+        return ["permission drift check skipped: the example or checker is unavailable"]
+    if not loosened:
         return []
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(script), str(example), "-"],
-            input=value,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ["permission drift check skipped"]
-    if proc.returncode != 0:
-        return ["permission drift check skipped"]
-    try:
-        count = int((proc.stdout or "0").strip() or "0")
-    except ValueError:
-        return ["permission drift check skipped"]
-    if count:
-        return [f"{count} permission rule(s) are looser than permissions.example.json"]
-    return []
+    shown = ", ".join(f"{item.section} {item.probe!r}" for item in loosened[:4])
+    more = "" if len(loosened) <= 4 else f", and {len(loosened) - 4} more"
+    return [f"{len(loosened)} permission rule(s) looser than permissions.example.json: {shown}{more}"]
 
 
 def _json_value(entry: Entry, value: str):
@@ -248,10 +235,12 @@ def validate(entry: Entry, value: str, repo_root: Path | None = None) -> list[st
             raise SourceError(f"{entry.name}: expected an http(s) URL")
         return warnings
     if rule == "pat":
-        if text and not re.fullmatch(
-            r"(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|[0-9a-fA-F]{40})", text
-        ):
-            raise SourceError(f"{entry.name}: expected a classic or fine-grained PAT")
+        if text and not re.fullmatch(r"(ghp_[A-Za-z0-9]{36}|[0-9a-fA-F]{40})", text):
+            if text.startswith("github_pat_"):
+                raise SourceError(
+                    f"{entry.name}: bot-setup needs a classic PAT; a fine-grained token reports no scopes"
+                )
+            raise SourceError(f"{entry.name}: expected a classic PAT (ghp_...) or a 40-hex legacy token")
         return warnings
     if rule in {"public-key", "private-key"}:
         if not text:

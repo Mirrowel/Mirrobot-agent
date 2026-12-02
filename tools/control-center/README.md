@@ -1,8 +1,8 @@
 # Mirrobot Control Center
 
-One TUI for setting up, checking and maintaining a Mirrobot deployment. It reads the repository it is launched in, resolves the file-backed secrets, edits `control-center.toml`, and writes the Actions secrets, variables, labels, Actions policy and ruleset.
+One TUI for setting up, checking and maintaining a Mirrobot deployment. It reads the repository it is launched in, edits the OpenCode and OpenShare configs without ever showing a key, writes the Actions secrets, variables, labels, Actions policy and ruleset, and leads with a doctor that points every problem at the screen that fixes it.
 
-The default is a dry run. The TUI writes only after dry run is off and you confirm; the CLI writes only when `--apply` is passed.
+**Every save and every apply shows a diff first.** Nothing is written until you confirm it. The default is a dry run: with dry run on, confirming a diff is a preview and writes nothing; the CLI writes only with `--apply`.
 
 ## Run
 
@@ -28,26 +28,75 @@ python -m venv .venv
 Commands:
 
 ```bash
-mirrobot-control-center --doctor          # read-only report, no TUI
-mirrobot-control-center --apply-all       # plan the whole setup; add --apply to write it
-mirrobot-control-center --init-config     # create control-center.toml
+mirrobot-control-center --doctor            # read-only report, no TUI
+mirrobot-control-center --apply-all         # show the full plan as a diff and exit
+mirrobot-control-center --apply-all --apply # print the diff, ask, then write it (--yes skips the question)
+mirrobot-control-center --reset-secrets     # with --apply-all: also re-set secrets that already exist
+mirrobot-control-center --init-config       # create control-center.toml
 ```
 
-`--repo owner/name` overrides the detected repository. `--apply` turns dry run off for the TUI and the CLI. `--config path` selects a different config file.
+`--repo owner/name` targets another repository; it refuses unless `control-center.toml` has a `[profiles."owner/name"]` table for it (see Profiles). `--apply` turns dry run off. `--config path` selects a different config file.
 
-## Configuration
+## Screens
 
-The config lives in the repository root as `control-center.toml`, created from `control-center.example.toml`:
+| Screen | What it does |
+|---|---|
+| **Status** | The doctor, failures first. Fix applies a mechanical fix (policy, ruleset, labels) after a diff; Enter opens the screen that owns the check. Review full setup is the whole plan as one diff. |
+| **Secrets** | Every secret with its state, source and last update. Set from source, set from prompt, delete. Values are never displayed. |
+| **Variables** | Public values with validation. Edit, reset to default, delete. |
+| **OpenCode** | The `OPENCODE_CONFIG_JSON` source as a form: models, plugins, instructions, providers and their API keys (hidden), the permission profile with **Use example**, **Add missing example rules** and **Check against the example**, and the Magic Context config. |
+| **OpenShare** | The live-sharing config as a form: worker with a connection test, scoped token (mint one with your full token), viewer credentials, TTL, mode, labels, the plugin bundle target. Create from the example, save, seal the secret, or disable live sharing. |
+| **Repo** | Labels, Actions policy, ruleset and Bootstrap, each with its live status and a reviewed apply. Two settings files are edited here with a diff: `.github/labels.txt` and `.github/compliance.toml`. |
+| **Settings** | `control-center.toml`: repository, dry run, secret reset, file paths, the policy, the ruleset and the variable overrides. |
 
-```bash
-mirrobot-control-center --init-config
-```
+Keys: `1`-`7` switch screens, `r` refreshes, `a` reviews the full setup, `ctrl+d` runs the doctor, `?` help, `q` quit. In a diff, `y` applies and `esc` cancels.
 
-It holds repository names, file paths, public variable values, the policy values and the ruleset values. Secret values stay in the files below and are read at apply time; the `[values]` table is legacy input and is removed on save. The file is gitignored. Saving preserves unknown keys and comments; only the known fields are edited.
+Prompt parts, rule documents, workflows and scripts are edited in an IDE. The control center is for settings and setup.
+
+## Preservation rules
+
+- **Secrets that are already set are never rewritten by a plain apply.** A secret is written when it is absent, when you set that one secret explicitly, or when `reset_secrets = true` in `control-center.toml` (Settings). A stale file on disk therefore cannot silently replace a live value.
+- **`SESSION_STATE_KEY` is never rotated by an apply.** It is generated only when absent. Settings has **Generate state key** for a deliberate rotation; keep the old value for the 30-day archive window.
+- **Existing live variables are preserved** unless the name is listed under `[variables]`. This matches Agent Bootstrap's never-overwrite contract.
+- **A plan with errors writes nothing.** A source or palette problem stops the plan before the first write.
+- The OpenCode and OpenShare files are written minified only after their masked diff is confirmed; provider keys, the scoped token and the viewer password appear as `***`.
+
+## OpenCode screen
+
+`custom_providers.json` holds provider API keys, so it is never shown as text. The screen builds it from fields and writes it back minified.
+
+- **Create from the permissions example** starts a missing file from `.github/actions/bot-setup/permissions.example.json`.
+- **Providers**: the table lists id, base URL, models and key state. **Set API key** stages a key for the selected provider (hidden input), **Add provider** adds an id, base URL, key and models. Both are written on Save.
+- **Permission profile**: the block as JSON text. **Use example permissions** replaces it with the example; **Add missing example rules** appends the example's missing rules (last-match-wins keeps them effective); **Check against the example** lists every pattern the live profile lets through where the example denies, using the repository's own `permission-drift.py`.
+- **Save config** writes the file; **Save + set secrets** also seals `OPENCODE_CONFIG_JSON` and, when the Magic Context text is set, `MAGIC_CONTEXT_CONFIG_JSON`.
+- **Magic Context**: `magic_context.config.jsonc` edited as text (it holds model names only), with **Create from the example** from the committed `magic_context.EXAMPLE.jsonc`.
+
+## OpenShare screen
+
+The live plugin config carries the scoped token and the viewer password. The form edits the public fields, keeps extra servers, meta labels and unknown keys, and masks the two secrets in every diff.
+
+- **Test connection** calls the worker's public `/health`; the doctor reports the same result and warns when `ttlHours` exceeds the worker's maximum.
+- **Mint a scoped token** asks for your full user token once, posts `{"kind":"scoped"}` to the worker, and puts the returned `osk_` token into the hidden field. The full token is never stored.
+- **Save + set secret** writes the file and seals `OPENSHARE_CONFIG_JSON`. **Disable live sharing** deletes that secret.
+- **Plugin bundle**: released master (default, deletes `OPENSHARE_BUNDLE_URL`), the official dev branch, or a custom URL.
+
+The admin token, share freeze and the proxy config stay operator files; the tool does not read them.
+
+## Repo screen
+
+- **Seed / repair labels** creates missing labels and repairs color or description drift from `.github/labels.txt`; labels outside the palette are left alone.
+- **Apply** on the policy and the ruleset merges: rules the tool does not manage are kept, while the configured workflows, branches, status checks and bypass role replace the old values. Other role bypass actors stay. An unchanged object produces no diff.
+- **Dispatch** runs Agent Bootstrap on the default branch.
+- **Repository settings files**: the palette and the compliance rule index, validated exactly as `render-labels.sh` and `compliance-rules.py` validate them at run time. Saving writes the checkout; commit and push to deploy.
+
+## Settings
+
+`control-center.toml` is created from `control-center.example.toml`. It holds repository names, file paths, public variable values, the policy and the ruleset. Secret values stay in the files and are read at apply time. Saving preserves unknown keys and comments.
 
 ```toml
 [flags]
 dry_run = true
+reset_secrets = false
 
 [paths]
 custom_providers = "custom_providers.json"
@@ -77,102 +126,30 @@ enforcement = "active"
 # Name = "value" overrides a live variable on apply.
 ```
 
-## Screens
+### Profiles
 
-- **Dashboard**: repository, root, dry-run state, how many secrets and variables are set.
-- **Secrets**: every secret with its state and source. Values are never displayed.
-- **Variables**: public values, editable one at a time, validated before writing.
-- **Sources**: each file-backed secret, its path and validation state.
-- **Doctor**: the read-only setup checks, each with a fix hint and, where the fix is safe, a **Fix selected** action for the policy, ruleset or label drift.
-- **Repo**: label seeding and drift repair, the Actions policy, the ruleset and Agent Bootstrap.
-- **OpenShare**: the live-sharing editor: worker, scoped token, viewer credentials, TTL, mode, model label, meta, the starter config, the secret and the bundle target.
-- **Files**: the public configuration editor for the label palette, the compliance rule index and documents, and the agent prompt parts and security briefs.
-- **Settings**: the config editor: repository, dry run, every file path, the policy, the ruleset and the variable overrides.
-- **Help**: the documentation map.
+This checkout's palette, compliance files and paths belong to its own repository. To apply them to another repository on purpose, add a profile: **Save as profile for this repository** stores the current settings under `[profiles."owner/repo"]`, and `--repo owner/repo` then loads it. A profile may override `flags`, `paths`, `policy`, `ruleset` and `variables`.
 
-`r` refreshes, `ctrl+d` runs the doctor, `a` applies (a confirmation appears when not in dry run), `q` quits. Buttons act on the selected row; Enter opens the prompt/edit for the selected secret or variable.
+### Identities
 
-## What it manages
-
-**Secrets**: `OPENCODE_CONFIG_JSON`, `OPENCODE_MODEL`, `OPENCODE_API_KEY`, the identity pair (`ACCOUNT_GH_TOKEN` or `BOT_APP_ID` + `BOT_PRIVATE_KEY`), `CONTENT_PACKS_PRIVATE`, `CONTENT_PACK_TOKEN`, `MAGIC_CONTEXT_CONFIG_JSON`, `OPENSHARE_CONFIG_JSON`, `SESSION_ARTIFACT_PUBKEY` and `SESSION_STATE_KEY`.
-
-**Variables**: the 20 documented variables from `docs/configuration.md`, including `CONTENT_PACKS`, `OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`, `OPENSHARE_BUNDLE_URL`, `GUEST_REPO_RULES`, `BOT_IDENTITIES` and `SESSION_STATE_KEEP_HISTORY`.
-
-**Repository settings**: the `.github/labels.txt` palette (create missing labels and repair color/description drift), the Actions event policy, the branch ruleset and the Agent Bootstrap dispatch.
-
-**OpenShare**: `OPENSHARE_CONFIG_JSON`, `OPENSHARE_BUNDLE_URL`, `OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`, and a starter config copied from the committed example.
-
-**Public files**: the label palette, `.github/compliance.toml` and its rule documents, the agent prompt parts and both security briefs.
-
-## Apply behavior
-
-- Existing live variables are **preserved**. A variable is written only when it is absent or when its name is listed under `[variables]`. This matches Agent Bootstrap's never-overwrite contract.
-- A policy or ruleset that already exists is merged: rules the tool does not manage are kept, while the configured workflows, branches, status checks, bypass role and required-status integration id replace the old values.
-- Labels are created when missing and repaired when the color or description differs; labels outside the palette are left alone.
-- `SESSION_STATE_KEY` is never rotated by a plain apply. It is generated only when absent. To rotate it, use **Generate state key**, a state key file in Settings, or the prompt; keep the old value for the 30-day archive window.
-- A source or palette resolution error stops the apply before the first write; a single failed write later is reported and the remaining groups continue.
-- The TUI apply and Repo buttons ask for confirmation when dry run is off.
-
-## Identities
-
-`ACCOUNT_GH_TOKEN` (account mode) and `BOT_APP_ID` + `BOT_PRIVATE_KEY` (App mode) are alternatives for one identity, but setting both is valid and useful: the account can run the conversational lanes while the App is reserved for the compliance gate. The doctor treats both as a supported split. To make GitHub enforce it, set **Ruleset required status integration id** to the App ID after the compliance verify job is switched to the App token; `0` leaves the required check open to any source.
-
-## OpenShare
-
-The OpenShare screen edits the live plugin config without ever showing the token or viewer password:
-
-- **Worker URL** and **scoped token** (`osk_...`) for the worker from [Mirrowel/OpenShare](https://github.com/Mirrowel/OpenShare); the token reaches only its own shares.
-- **Viewer login/password** gate every share.
-- **TTL hours**, **share mode** (`all`/`manual`), **model label**, **announce on stderr** and the **meta** repo/run/lane labels.
-- **Write starter config** copies `.github/plugins/openshare.ci.EXAMPLE.json` to the gitignored config path; **Save config** writes the file; **Save + set secret** also seals it into `OPENSHARE_CONFIG_JSON`.
-- **Bundle target**: blank uses the released master line; the official dev URL is `raw.githubusercontent.com/Mirrowel/OpenShare/dev/share-plugin/ci/openshare.js`; a custom URL is allowed. Applying it sets or clears `OPENSHARE_BUNDLE_URL`.
-
-Passive archives and snapshots are controlled from Variables (`OPENSHARE_PASSIVE`, `OPENSHARE_SNAPSHOT`). The OpenShare admin and proxy configs are operator files; the tool does not read or render them.
-
-## Files
-
-The Files screen edits the public sources that need to stay consistent:
-
-- `.github/labels.txt` is the single label source; after saving, **Repair live labels** updates GitHub.
-- `.github/compliance.toml` names and scopes the rule documents; the screen also lists each rule file for editing, and saving validates that every path exists and stays inside the repository.
-- `.github/prompts/parts/*.md` and the two security briefs are the agent's standing instructions; they are listed for editing and saved as plain text.
-
-Saving writes the local checkout. Commit and push the files to deploy them; the compliance workflow reads them from the default branch.
-
-## Secret sources
-
-| Secret | Source |
-|---|---|
-| `OPENCODE_CONFIG_JSON` | `custom_providers.json`, minified, validated, and checked against `permissions.example.json` |
-| `MAGIC_CONTEXT_CONFIG_JSON` | `magic_context.config.jsonc`, JSONC comments removed and minified |
-| `OPENSHARE_CONFIG_JSON` | `.github/plugins/openshare.ci.config.json`, minified |
-| `ACCOUNT_GH_TOKEN` | `token.txt`, format-checked |
-| `BOT_PRIVATE_KEY` | a PEM file, or the multi-line prompt |
-| `SESSION_ARTIFACT_PUBKEY` | a PEM file, or `decrypt_share_link.py setup` |
-| `SESSION_STATE_KEY` | a state key file, a prompted value, or generated only when absent |
-
-`OPENCODE_MODEL`, `OPENCODE_API_KEY`, `CONTENT_PACKS_PRIVATE`, `CONTENT_PACK_TOKEN` and `BOT_APP_ID` are prompted on demand. A file-backed secret can also be set from the prompt; Apply re-reads the file when it exists.
+`ACCOUNT_GH_TOKEN` (account mode) and `BOT_APP_ID` + `BOT_PRIVATE_KEY` (App mode) may both be set: the account runs the lanes and the App is reserved for the compliance gate. Set **Ruleset required status integration id** to the App ID after the compliance verify job posts as the App; `0` leaves the required check open to any source.
 
 ## Doctor
 
-The doctor checks gh auth, the required workflows, the Actions policy, the ruleset (name, pull_request rule, required check, branches, integration id, enforcement), the label palette, every secret source, the identity pair, the Magic Context secret pairing, and every live variable against its catalog validator. It never writes. **Fix selected** applies the policy, ruleset or label repair when the selected check offers one; the other checks link to the screen that owns the value.
+The doctor is read-only. It checks gh auth, the required workflows, the compliance rule index, the Actions policy, the ruleset (required status, App pin, pull request rule, approvals, last-push approval, deletion and force-push protection, bypass role, branches, enforcement), the label palette against the live labels, every secret source, the identity pair, the Magic Context pairing, every live variable against its validator, and the OpenShare worker's health.
 
 ## Safety
 
 - Writes go through `gh`; secret and variable values travel on stdin, never as process arguments.
-- Secret values are never rendered in the TUI, written to the config or written to a log.
-- Secret inputs are password fields or a transient modal; values never enter a table or the config.
-- Every `gh` call has a timeout.
+- Secret values are never rendered, logged or written to the config. The OpenCode and OpenShare diffs show `***`.
+- Every `gh` call has a timeout; the worker health check and token mint use an 8-second timeout.
 - The doctor is read-only.
 
 ## Known limits
 
-- No per-repository profiles: `--repo` changes the target but the local paths, labels, policy and ruleset still come from the current checkout.
-- No OpenShare keypair generation; use `decrypt_share_link.py setup`.
-- The compliance verify job still posts its status with the account token; the App identity and the ruleset integration id are ready, but switching the job is a separate workflow change.
-- No bootstrap run watch: the Repo screen dispatches it and prints the run URL when `gh` returns it.
-- No separate config-lint command; Settings and Files validate on save and the doctor checks the live state.
-- The initial refresh and an apply run synchronously; a very slow network can freeze the TUI briefly.
+- The compliance verify job still posts its status with the account token; switching it to the App is a workflow change.
+- No bootstrap run watch: the Repo screen dispatches it and reports the run URL when `gh` returns it.
+- No OpenShare admin operations (token revoke, share freeze) and no proxy config editing.
 
 ## Documentation
 
@@ -180,4 +157,3 @@ The doctor checks gh auth, the required workflows, the Actions policy, the rules
 - [Getting started](../../docs/getting-started.md)
 - [Security](../../docs/security.md)
 - [Workflows](../../docs/workflows/overview.md)
-- [Design](../../docs/design.md)

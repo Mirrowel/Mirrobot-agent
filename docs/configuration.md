@@ -351,7 +351,7 @@ Without it the exporter warns and seals the archive for the operator only; the a
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
 Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.
 
-The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret:
+The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret. Start from the committed `magic_context.EXAMPLE.jsonc`, the compaction-only shape with a placeholder historian model; the control center's OpenCode screen creates the file from it and seals the secret. To seal by hand:
 
 ```bash
 jq -c . magic_context.config.jsonc | gh secret set MAGIC_CONTEXT_CONFIG_JSON

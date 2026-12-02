@@ -28,6 +28,9 @@ EXAMPLE_FALLBACK = """\
 
 [flags]
 dry_run = true
+# reset_secrets = true re-sets every file-backed secret from its file on apply.
+# A plain apply preserves secrets that are already set.
+reset_secrets = false
 
 [paths]
 custom_providers = "custom_providers.json"
@@ -53,8 +56,25 @@ branches = ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/dev"]
 required_status_checks = ["compliance-check"]
 required_approvals = 0
 bypass_role = 5
+required_status_integration_id = 0
 enforcement = "active"
+
+# A profile lets this checkout's files target another repository on purpose:
+#   [profiles."owner/other-repo"]
+#   [profiles."owner/other-repo".paths]
+#   custom_providers = "other-config.json"
+# Without a profile, --repo refuses a repository that is not this checkout.
 """
+
+PATH_KEYS = (
+    "custom_providers",
+    "magic_context",
+    "openshare",
+    "bot_token",
+    "bot_private_key",
+    "artifact_pubkey",
+    "state_key",
+)
 
 
 class ConfigError(RuntimeError):
@@ -111,12 +131,32 @@ class Config:
     repo_root: Path
     repo: str
     dry_run: bool = True
+    reset_secrets: bool = False
     paths: Paths = field(default_factory=Paths)
     policy: PolicyConfig = field(default_factory=PolicyConfig)
     ruleset: RulesetConfig = field(default_factory=RulesetConfig)
     variables: dict[str, str] = field(default_factory=dict)
     values: dict[str, str] = field(default_factory=dict)
     config_path: Path | None = None
+    origin_repo: str = ""
+    profile: str = ""
+
+    def copy(self) -> Config:
+        """Return an independent copy for rendering a save before it happens."""
+        return Config(
+            repo_root=self.repo_root,
+            repo=self.repo,
+            dry_run=self.dry_run,
+            reset_secrets=self.reset_secrets,
+            paths=Paths(**{k: getattr(self.paths, k) for k in PATH_KEYS}),
+            policy=PolicyConfig(**vars(self.policy)),
+            ruleset=RulesetConfig(**vars(self.ruleset)),
+            variables=dict(self.variables),
+            values=dict(self.values),
+            config_path=self.config_path,
+            origin_repo=self.origin_repo,
+            profile=self.profile,
+        )
 
     def resolve_path(self, value: str) -> Path:
         """Resolve a config-relative path against the repo root."""
@@ -168,6 +208,7 @@ def detect_repo(root: Path) -> str:
             capture_output=True,
             text=True,
             check=True,
+            cwd=str(root),
         )
         if gh.stdout.strip():
             return gh.stdout.strip()
@@ -210,8 +251,15 @@ def _scalar(value: Any, label: str) -> str:
     raise ConfigError(f"{label} must be a scalar value")
 
 
-def load_config(root: Path | None = None, config_path: Path | None = None) -> Config:
-    """Load control-center.toml, filling defaults when absent."""
+def load_config(
+    root: Path | None = None, config_path: Path | None = None, repo: str | None = None
+) -> Config:
+    """Load control-center.toml, filling defaults when absent.
+
+    A target repository other than this checkout needs a matching
+    [profiles."owner/repo"] table; it acknowledges that this checkout's
+    palette, compliance files and paths apply to that repository.
+    """
     repo_root = root or find_repo_root()
     path = config_path or (repo_root / CONFIG_NAME)
     data: dict = {}
@@ -226,82 +274,105 @@ def load_config(root: Path | None = None, config_path: Path | None = None) -> Co
     if not isinstance(data, dict):
         raise ConfigError(f"{path} must contain a TOML table")
 
+    origin = ""
+    try:
+        origin = detect_repo(repo_root)
+    except ConfigError:
+        origin = ""
     repo_section = _table_in(data, "repo")
     repo_value = repo_section.get("name")
-    repo = _string(repo_value, "repo.name") if repo_value is not None else detect_repo(repo_root)
-
-    paths_data = _table_in(data, "paths")
-    path_values: dict[str, str] = {}
-    for key in (
-        "custom_providers",
-        "magic_context",
-        "openshare",
-        "bot_token",
-        "bot_private_key",
-        "artifact_pubkey",
-        "state_key",
-    ):
-        if key in paths_data:
-            path_values[key] = _string(paths_data[key], f"paths.{key}")
-    paths = Paths(**path_values)
-
-    policy_default = PolicyConfig()
-    policy_data = _table_in(data, "policy")
-    policy = PolicyConfig(
-        name=_string(policy_data.get("name", policy_default.name), "policy.name"),
-        workflows=_list_in(policy_data, "workflows", policy_default.workflows, "policy.workflows"),
-        allowed_events=_list_in(
-            policy_data, "allowed_events", policy_default.allowed_events, "policy.allowed_events"
-        ),
-        enforcement=_string(
-            policy_data.get("enforcement", policy_default.enforcement), "policy.enforcement"
-        ),
+    target = repo or (
+        _string(repo_value, "repo.name") if repo_value is not None else origin or "owner/name"
     )
-    ruleset_default = RulesetConfig()
-    ruleset_data = _table_in(data, "ruleset")
-    ruleset = RulesetConfig(
-        name=_string(ruleset_data.get("name", ruleset_default.name), "ruleset.name"),
-        branches=_list_in(ruleset_data, "branches", ruleset_default.branches, "ruleset.branches"),
-        required_status_checks=_list_in(
-            ruleset_data,
-            "required_status_checks",
-            ruleset_default.required_status_checks,
-            "ruleset.required_status_checks",
-        ),
-        required_approvals=_integer(
-            ruleset_data.get("required_approvals", 0), "ruleset.required_approvals"
-        ),
-        bypass_role=_integer(ruleset_data.get("bypass_role", 5), "ruleset.bypass_role"),
-        required_status_integration_id=_integer(
-            ruleset_data.get("required_status_integration_id", 0),
-            "ruleset.required_status_integration_id",
-        ),
-        enforcement=_string(
-            ruleset_data.get("enforcement", ruleset_default.enforcement), "ruleset.enforcement"
-        ),
+    if not target or "/" not in target:
+        raise ConfigError("Set repo = \"owner/name\" in control-center.toml.")
+
+    config = Config(
+        repo_root=repo_root,
+        repo=target,
+        dry_run=True,
+        paths=_parse_paths(_table_in(data, "paths"), Paths()),
+        policy=_parse_policy(_table_in(data, "policy"), PolicyConfig()),
+        ruleset=_parse_ruleset(_table_in(data, "ruleset"), RulesetConfig()),
+        variables=_parse_scalars(_table_in(data, "variables"), "variables"),
+        values=_parse_scalars(_table_in(data, "values"), "values"),
+        config_path=path if path.exists() else None,
+        origin_repo=origin,
     )
-    flags = _table_in(data, "flags")
+    _parse_flags(_table_in(data, "flags"), config)
+    if origin and target.lower() != origin.lower():
+        profiles = _table_in(data, "profiles")
+        if target not in profiles or not isinstance(profiles.get(target), dict):
+            raise ConfigError(
+                f"{target} is not this checkout ({origin}). Add [profiles.\"{target}\"] to "
+                f"{CONFIG_NAME} to apply this checkout's files to it on purpose."
+            )
+        _overlay_profile(config, profiles[target])
+        config.profile = target
+    return config
+
+
+def _parse_flags(flags: dict, config: Config) -> None:
     dry_run = flags.get("dry_run", True)
     if not isinstance(dry_run, bool):
         raise ConfigError("flags.dry_run must be true or false")
-    variables_data = _table_in(data, "variables")
-    variables = {
-        str(key): _scalar(value, f"variables.{key}") for key, value in variables_data.items()
-    }
-    values_data = _table_in(data, "values")
-    values = {str(key): _scalar(value, f"values.{key}") for key, value in values_data.items()}
+    reset = flags.get("reset_secrets", False)
+    if not isinstance(reset, bool):
+        raise ConfigError("flags.reset_secrets must be true or false")
+    config.dry_run = dry_run
+    config.reset_secrets = reset
 
-    return Config(
-        repo_root=repo_root,
-        repo=repo,
-        dry_run=dry_run,
-        paths=paths,
-        policy=policy,
-        ruleset=ruleset,
-        variables=variables,
-        values=values,
-        config_path=path if path.exists() else None,
+
+def _parse_paths(data: dict, base: Paths) -> Paths:
+    values: dict[str, str] = {}
+    for key in PATH_KEYS:
+        if key in data:
+            values[key] = _string(data[key], f"paths.{key}")
+    merged = Paths(**{k: getattr(base, k) for k in PATH_KEYS})
+    for key, value in values.items():
+        setattr(merged, key, value)
+    return merged
+
+
+def _parse_policy(data: dict, base: PolicyConfig) -> PolicyConfig:
+    return PolicyConfig(
+        name=_string(data.get("name", base.name), "policy.name"),
+        workflows=_list_in(data, "workflows", base.workflows, "policy.workflows"),
+        allowed_events=_list_in(data, "allowed_events", base.allowed_events, "policy.allowed_events"),
+        enforcement=_string(data.get("enforcement", base.enforcement), "policy.enforcement"),
     )
+
+
+def _parse_ruleset(data: dict, base: RulesetConfig) -> RulesetConfig:
+    return RulesetConfig(
+        name=_string(data.get("name", base.name), "ruleset.name"),
+        branches=_list_in(data, "branches", base.branches, "ruleset.branches"),
+        required_status_checks=_list_in(
+            data, "required_status_checks", base.required_status_checks, "ruleset.required_status_checks"
+        ),
+        required_approvals=_integer(data.get("required_approvals", base.required_approvals), "ruleset.required_approvals"),
+        bypass_role=_integer(data.get("bypass_role", base.bypass_role), "ruleset.bypass_role"),
+        required_status_integration_id=_integer(
+            data.get("required_status_integration_id", base.required_status_integration_id),
+            "ruleset.required_status_integration_id",
+        ),
+        enforcement=_string(data.get("enforcement", base.enforcement), "ruleset.enforcement"),
+    )
+
+
+def _parse_scalars(data: dict, label: str) -> dict[str, str]:
+    return {str(key): _scalar(value, f"{label}.{key}") for key, value in data.items()}
+
+
+def _overlay_profile(config: Config, table: dict) -> None:
+    """Apply a profile's present keys over the base config."""
+    _parse_flags(_table_in(table, "flags"), config)
+    config.paths = _parse_paths(_table_in(table, "paths"), config.paths)
+    config.policy = _parse_policy(_table_in(table, "policy"), config.policy)
+    config.ruleset = _parse_ruleset(_table_in(table, "ruleset"), config.ruleset)
+    variables = _table_in(table, "variables")
+    if variables:
+        config.variables = _parse_scalars(variables, "profile.variables")
 
 
 def _table(doc, name: str):
@@ -319,16 +390,9 @@ def _apply_to_doc(doc, config: Config) -> None:
     repo["name"] = config.repo
     flags = _table(doc, "flags")
     flags["dry_run"] = config.dry_run
+    flags["reset_secrets"] = config.reset_secrets
     paths = _table(doc, "paths")
-    for key in (
-        "custom_providers",
-        "magic_context",
-        "openshare",
-        "bot_token",
-        "bot_private_key",
-        "artifact_pubkey",
-        "state_key",
-    ):
+    for key in PATH_KEYS:
         paths[key] = getattr(config.paths, key)
     policy = _table(doc, "policy")
     policy["name"] = config.policy.name
@@ -375,16 +439,76 @@ def render_config(config: Config) -> str:
     return tomlkit.dumps(doc)
 
 
-def save_config(config: Config, path: Path | None = None) -> Path:
-    """Write control-center.toml, preserving unknown keys and comments."""
+def render_saved(config: Config, path: Path | None = None) -> tuple[Path, str]:
+    """Return the path and the exact text save_config would write, without writing."""
     target = path or config.config_path or (config.repo_root / CONFIG_NAME)
     if target.exists():
         doc = tomlkit.parse(target.read_text(encoding="utf-8"))
     else:
         doc = tomlkit.parse(_example_text())
     _apply_to_doc(doc, config)
-    target.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    return target, tomlkit.dumps(doc)
+
+
+def save_config(config: Config, path: Path | None = None) -> Path:
+    """Write control-center.toml, preserving unknown keys and comments."""
+    target, text = render_saved(config, path)
+    target.write_text(text, encoding="utf-8")
     config.config_path = target
+    return target
+
+
+def render_profile(config: Config) -> tuple[Path, str]:
+    """Return the path and text of the config with this repository's profile stored."""
+    target = config.config_path or (config.repo_root / CONFIG_NAME)
+    doc = (
+        tomlkit.parse(target.read_text(encoding="utf-8"))
+        if target.exists()
+        else tomlkit.parse(_example_text())
+    )
+    profiles = doc.get("profiles")
+    if not isinstance(profiles, dict):
+        profiles = tomlkit.table()
+        doc["profiles"] = profiles
+    entry = tomlkit.table()
+    flags = tomlkit.table()
+    flags["dry_run"] = config.dry_run
+    flags["reset_secrets"] = config.reset_secrets
+    entry["flags"] = flags
+    paths = tomlkit.table()
+    for key in PATH_KEYS:
+        paths[key] = getattr(config.paths, key)
+    entry["paths"] = paths
+    policy = tomlkit.table()
+    policy["name"] = config.policy.name
+    policy["workflows"] = list(config.policy.workflows)
+    policy["allowed_events"] = list(config.policy.allowed_events)
+    policy["enforcement"] = config.policy.enforcement
+    entry["policy"] = policy
+    ruleset = tomlkit.table()
+    ruleset["name"] = config.ruleset.name
+    ruleset["branches"] = list(config.ruleset.branches)
+    ruleset["required_status_checks"] = list(config.ruleset.required_status_checks)
+    ruleset["required_approvals"] = config.ruleset.required_approvals
+    ruleset["bypass_role"] = config.ruleset.bypass_role
+    ruleset["required_status_integration_id"] = config.ruleset.required_status_integration_id
+    ruleset["enforcement"] = config.ruleset.enforcement
+    entry["ruleset"] = ruleset
+    if config.variables:
+        variables = tomlkit.table()
+        for key, value in config.variables.items():
+            variables[key] = value
+        entry["variables"] = variables
+    profiles[config.repo] = entry
+    return target, tomlkit.dumps(doc)
+
+
+def save_profile(config: Config) -> Path:
+    """Store the current settings as this repository's profile."""
+    target, text = render_profile(config)
+    target.write_text(text, encoding="utf-8")
+    config.config_path = target
+    config.profile = config.repo
     return target
 
 

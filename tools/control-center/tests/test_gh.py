@@ -91,3 +91,13 @@ def test_unparseable_secret_list_is_an_error() -> None:
     gh = Gh(repo="o/r", dry_run=True, runner=BadRunner())
     with pytest.raises(GhError):
         gh.secret_list()
+
+
+def test_secret_delete_goes_through_the_gate() -> None:
+    runner = FakeRunner()
+    gh = Gh(repo="o/r", dry_run=True, runner=runner)
+    assert gh.secret_delete("X").detail == "would delete"
+    assert runner.calls == []
+    gh.dry_run = False
+    assert gh.secret_delete("X").detail == "deleted"
+    assert runner.calls[0]["args"][2] == "delete"

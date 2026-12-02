@@ -1,15 +1,25 @@
-"""The Textual control center."""
+"""The Textual control center.
+
+Operate mode: one screen per surface, a status page that leads to the fix, and
+a diff before every save or apply. Secrets are never rendered; the OpenCode and
+OpenShare editors show masked values only.
+"""
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
+from dataclasses import dataclass, field
+from typing import Callable
 
+from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Center, Horizontal, HorizontalGroup, Vertical, VerticalGroup, VerticalScroll
 from textual.screen import ModalScreen
+from textual.theme import Theme
 from textual.widgets import (
     Button,
     DataTable,
@@ -17,7 +27,9 @@ from textual.widgets import (
     Header,
     Input,
     Label,
+    LoadingIndicator,
     RichLog,
+    Select,
     Static,
     Switch,
     TabbedContent,
@@ -25,158 +37,133 @@ from textual.widgets import (
     TextArea,
 )
 
-from . import catalog
-from .apply import ApplyResult, apply_all
-from .config import Config, load_config, save_config
-from .doctor import Check, Report, run_doctor
-from .files import EditableFile, FileError, editable_files, read_file, write_file
-from .gh import Gh, GhError
-from .openshare import (
-    BUNDLE_DEV,
-    BUNDLE_MASTER,
-    OpenShareError,
-    OpenShareSettings,
-    bundle_target,
-    describe_bundle,
-    load_settings,
-    save_settings,
-    set_secret,
-    write_starter,
+from . import catalog, files, opencode, openshare
+from .apply import (
+    plan_all,
+    plan_bootstrap,
+    plan_labels,
+    plan_policy,
+    plan_ruleset,
+    plan_secret_delete,
+    plan_secrets,
+    plan_variable_delete,
+    plan_variable_set,
+    plan_variables,
+    single,
 )
-from .sources import SourceError, resolve, validate
+from .config import PATH_KEYS, Config, ConfigError, load_config, render_profile, render_saved, save_config, save_profile
+from .diff import ApplyResult, Change, Plan, colored, unified
+from .doctor import Check, Report, run_doctor
+from .files import EditableFile, FileError, editable_files, read_file, validate_file, write_file
+from .gh import Gh, GhError
+from .sources import SourceError, minify_json, resolve, validate
+
+THEME = Theme(
+    name="mirrobot",
+    primary="#e0a458",
+    secondary="#7aa2f7",
+    accent="#9ece6a",
+    foreground="#c9cdd6",
+    background="#11141b",
+    surface="#161a23",
+    panel="#1c212c",
+    success="#9ece6a",
+    warning="#e0af68",
+    error="#f7768e",
+    dark=True,
+)
 
 ENFORCEMENT = {"active", "disabled", "evaluate"}
+OPENCODE_SECRET = "OPENCODE_CONFIG_JSON"
+MAGIC_SECRET = "MAGIC_CONTEXT_CONFIG_JSON"
+OPENSHARE_SECRET = "OPENSHARE_CONFIG_JSON"
+
+CSS = """
+Screen { background: $background; }
+Header { background: $panel; }
+Footer { background: $panel; }
+* { scrollbar-size-vertical: 1; scrollbar-size-horizontal: 1; }
+.banner { padding: 0 1; height: auto; }
+.hint { color: $text-muted; padding: 0 1; height: auto; }
+.actions { height: auto; padding: 1 0; }
+.card > Label { color: $text-muted; }
+.cards { height: auto; }
+.cards > Card { width: 1fr; }
+.card DataTable { height: 6; }
+TextArea { height: 6; }
+#oc-permission { height: 14; }
+#mc-text { height: 10; }
+#repo-file-editor { height: 14; }
+#cfg-variable-overrides { height: 8; }
+DataTable { height: 1fr; }
+#diff-box { width: 94%; height: 92%; border: solid $primary; background: $panel; padding: 1 1; }
+#diff-title { color: $primary; text-style: bold; padding: 0 0 0 0; }
+#diff-log { height: 1fr; border: none; }
+#modal-box { width: 72%; max-height: 85%; height: auto; padding: 1 2; border: solid $primary; background: $panel; }
+#modal-box TextArea { height: 10; }
+#modal-error { color: $error; height: auto; }
+#working-box { width: 44%; height: auto; padding: 1 2; border: solid $primary; background: $panel; }
+Select { width: 100%; }
+.toolbar { height: auto; padding: 0 0 1 0; background: $surface; }
+.toolbar .actions { padding: 1 0 0 0; }
+"""
+
+TABS = [
+    ("1", "dashboard", "Status"),
+    ("2", "secrets", "Secrets"),
+    ("3", "variables", "Variables"),
+    ("4", "opencode", "OpenCode"),
+    ("5", "openshare", "OpenShare"),
+    ("6", "repo", "Repo"),
+    ("7", "settings", "Settings"),
+]
 
 
 def _split_list(text: str) -> list[str]:
     return [item.strip() for item in text.split(",") if item.strip()]
 
-CSS = """
-Screen { background: $surface; }
-#banner { padding: 0 1; color: $text-muted; }
-.section { padding: 1 1 0 1; }
-DataTable { height: 1fr; }
-.hint { color: $text-muted; padding: 0 1; }
-.actions { height: auto; padding: 1 0; }
-#doctor-summary { padding: 0 1; }
-#repo-status { padding: 0 1; color: $text-muted; }
-#prompt-box {
-    width: 70%;
-    height: auto;
-    max-height: 80%;
-    padding: 1 2;
-    border: solid $primary;
-    background: $panel;
-}
-#prompt-text { height: 10; }
-#cfg-variable-overrides { height: 8; }
-#files-table { height: 12; }
-#file-editor { height: 1fr; }
-Footer { background: $panel; }
-"""
+
+def _lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-class SecretPrompt(ModalScreen[str | None]):
-    """Ask for a secret value; saves the last prompt for the apply pass."""
+class Card(VerticalGroup):
+    """A bordered section with a title: the one grouping device of the UI."""
 
-    BINDINGS = [("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    Card { border: solid $panel-lighten-2; border-title-align: left; border-title-color: $text;
+           border-title-style: none; padding: 0 1; height: auto; margin: 0 0 1 0; }
+    """
 
-    def __init__(self, name: str, hint: str) -> None:
-        super().__init__()
-        self.name = name
-        self.hint = hint
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="prompt-box"):
-            yield Label(f"Set {self.name}")
-            yield Static(self.hint, classes="hint")
-            yield Input(password=True, placeholder="value (hidden)")
-            with Horizontal(classes="actions"):
-                yield Button("Set", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            value = self.query_one(Input).value.strip()
-            self.dismiss(value or None)
-        else:
-            self.dismiss(None)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
+    def __init__(self, title: str, *children, **kwargs) -> None:
+        super().__init__(*children, **kwargs)
+        self.border_title = title
 
 
-class VariableEdit(ModalScreen[str | None]):
-    """Edit a public variable value."""
+@dataclass
+class Live:
+    """The live GitHub state one refresh fetched."""
 
-    BINDINGS = [("escape", "cancel", "Cancel")]
-
-    def __init__(self, name: str, value: str) -> None:
-        super().__init__()
-        self.name = name
-        self.value = value
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="prompt-box"):
-            yield Label(f"Edit {self.name}")
-            yield Input(value=self.value, placeholder="value")
-            with Horizontal(classes="actions"):
-                yield Button("Save", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            self.dismiss(self.query_one(Input).value)
-        else:
-            self.dismiss(None)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
+    secrets: dict[str, str] = field(default_factory=dict)
+    variables: dict[str, str] = field(default_factory=dict)
+    labels: list[dict] = field(default_factory=list)
+    report: Report | None = None
+    error: str = ""
 
 
-class MultilinePrompt(ModalScreen[str | None]):
-    """Ask for a multi-line value such as a PEM key."""
-
-    BINDINGS = [("escape", "cancel", "Cancel")]
-
-    def __init__(self, name: str, hint: str) -> None:
-        super().__init__()
-        self.name = name
-        self.hint = hint
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="prompt-box"):
-            yield Label(f"Set {self.name}")
-            yield Static(self.hint, classes="hint")
-            yield TextArea(id="prompt-text")
-            with Horizontal(classes="actions"):
-                yield Button("Set", variant="primary", id="ok")
-                yield Button("Cancel", id="cancel")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            value = self.query_one(TextArea).text.strip()
-            self.dismiss(value or None)
-        else:
-            self.dismiss(None)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
+# --- Modals -----------------------------------------------------------------
 class Confirm(ModalScreen[bool]):
-    """Confirm a write before it leaves dry run."""
+    """A yes/no question for actions that are not a save or an apply."""
 
     BINDINGS = [("escape", "cancel", "Cancel")]
 
-    def __init__(self, message: str, confirm_label: str = "Apply") -> None:
+    def __init__(self, message: str, confirm_label: str = "Continue") -> None:
         super().__init__()
         self.message = message
         self.confirm_label = confirm_label
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="prompt-box"):
-            yield Label("Confirm")
+        with Vertical(id="modal-box"):
             yield Static(self.message)
             with Horizontal(classes="actions"):
                 yield Button(self.confirm_label, variant="primary", id="ok")
@@ -189,783 +176,1631 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class DiffScreen(ModalScreen[bool]):
+    """Show exactly what a save or apply changes before it happens."""
+
+    BINDINGS = [("escape", "cancel", "Cancel"), ("y", "apply", "Apply")]
+
+    def __init__(self, title: str, summary: str, lines: list[str], apply_label: str) -> None:
+        super().__init__()
+        self.title_text = title
+        self.summary = summary
+        self.lines = lines
+        self.apply_label = apply_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="diff-box"):
+            yield Label(self.title_text, id="diff-title")
+            yield Static(self.summary, classes="hint")
+            yield RichLog(id="diff-log", markup=False, highlight=False, wrap=True)
+            with Horizontal(classes="actions"):
+                yield Button(self.apply_label, variant="primary", id="ok")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        log = self.query_one("#diff-log", RichLog)
+        for line in colored(self.lines or ["No changes."]):
+            log.write(line)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "ok")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def action_apply(self) -> None:
+        self.dismiss(True)
+
+
+class PromptScreen(ModalScreen[str | None]):
+    """Ask for one value: a secret, a token, or a long variable value."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(
+        self,
+        title: str,
+        hint: str,
+        *,
+        password: bool = False,
+        multiline: bool = False,
+        value: str = "",
+        validator: Callable[[str], list[str]] | None = None,
+    ) -> None:
+        super().__init__()
+        self.title_text = title
+        self.hint = hint
+        self.password = password
+        self.multiline = multiline
+        self.initial = value
+        self.validator = validator
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal-box"):
+            yield Label(self.title_text)
+            yield Static(self.hint, classes="hint")
+            if self.multiline:
+                yield TextArea(self.initial, id="value")
+            else:
+                yield Input(self.initial, password=self.password, id="value")
+            yield Static("", id="modal-error")
+            with Horizontal(classes="actions"):
+                yield Button("Save", variant="primary", id="ok")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#value").focus()
+
+    def _read(self) -> str:
+        widget = self.query_one("#value")
+        return widget.text if isinstance(widget, TextArea) else widget.value
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.dismiss(None)
+            return
+        value = self._read().strip()
+        if self.validator:
+            try:
+                self.validator(value)
+            except (SourceError, FileError, ValueError) as exc:
+                self.query_one("#modal-error", Static).update(str(exc))
+                return
+        self.dismiss(value or None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ProviderScreen(ModalScreen[tuple[str, str, str, list[str]] | None]):
+    """Add a provider: id, base URL, API key and model ids."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal-box"):
+            yield Label("Add provider")
+            yield Static("The API key is written into the config file and never displayed.", classes="hint")
+            yield Label("Provider id (used in provider/model)")
+            yield Input(placeholder="my-provider", id="pid")
+            yield Label("Base URL (optional for built-in providers)")
+            yield Input(placeholder="https://api.example.com/v1", id="base")
+            yield Label("API key (hidden)")
+            yield Input(password=True, id="key")
+            yield Label("Models (comma-separated ids)")
+            yield Input(placeholder="model-a, model-b", id="models")
+            yield Static("", id="modal-error")
+            with Horizontal(classes="actions"):
+                yield Button("Add", variant="primary", id="ok")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel":
+            self.dismiss(None)
+            return
+        pid = self.query_one("#pid", Input).value.strip()
+        if not pid or "/" in pid:
+            self.query_one("#modal-error", Static).update("provider id is required and cannot contain '/'")
+            return
+        self.dismiss(
+            (
+                pid,
+                self.query_one("#base", Input).value.strip(),
+                self.query_one("#key", Input).value.strip(),
+                _split_list(self.query_one("#models", Input).value),
+            )
+        )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class Working(ModalScreen[None]):
+    """Shown while gh calls run so the UI never looks frozen."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Center():
+            with Vertical(id="working-box"):
+                yield LoadingIndicator()
+                yield Label(self.message)
+
+
+class HelpScreen(ModalScreen[None]):
+    """Keys and where the docs live."""
+
+    BINDINGS = [("escape", "close", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal-box"):
+            yield Label("Keys")
+            yield Static(
+                "1-7  switch screens          r  refresh live state\n"
+                "a    review the full setup   ctrl+d  run the doctor\n"
+                "?    this help               q  quit\n"
+                "enter opens the selected row; every save or apply shows a diff first (y applies, esc cancels).",
+                classes="hint",
+            )
+            yield Label("Docs")
+            yield Static(
+                "docs/getting-started.md  setup in order\n"
+                "docs/configuration.md    every secret and variable\n"
+                "docs/security.md         the trust model\n"
+                "docs/customization.md    labels, prompts, packs\n"
+                "tools/control-center/README.md  this tool",
+                classes="hint",
+            )
+            with Horizontal(classes="actions"):
+                yield Button("Close", variant="primary", id="close")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+
+# --- App --------------------------------------------------------------------
 class ControlCenterApp(App[None]):
-    """Operate the repository setup from one screen."""
+    """Operate the repository setup from one place."""
 
     TITLE = "Mirrobot Control Center"
-    SUB_TITLE = "repository setup"
     CSS = CSS
     BINDINGS = [
         Binding("r", "refresh", "Refresh"),
+        Binding("a", "apply_all", "Apply all"),
         Binding("ctrl+d", "doctor", "Doctor"),
-        Binding("a", "apply", "Apply"),
+        Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
+        *(Binding(key, f"tab('{tab_id}')", name, show=False) for key, tab_id, name in TABS),
     ]
 
     def __init__(self, config: Config, gh: Gh) -> None:
         super().__init__()
+        self.register_theme(THEME)
+        self.theme = "mirrobot"
         self.config = config
         self.gh = gh
-        self.report: Report | None = None
+        self.live = Live()
         self.prompt_values: dict[str, str] = {}
-        self.secret_names: set[str] = set()
-        self.variable_values: dict[str, str] = {}
-        self.sources: dict[str, str] = {}
-        self._settings_snapshot: dict[str, str] = {}
-        self.files: list[EditableFile] = []
+        self.oc: opencode.OpenCodeConfig | None = None
+        self.os: openshare.OpenShareSettings | None = None
+        self.file_entries = editable_files(config)
         self.current_file: EditableFile | None = None
-        self.openshare: OpenShareSettings | None = None
+        self._snapshots: dict[str, str] = {}
+        self._oc_masked: str = ""
+        self._os_masked: str = ""
+        self._mc_text: str = ""
+        self._last: str = ""
+        self.show_ok = False
+        self._doctor_rows: list[Check] = []
 
+    # Layout ----------------------------------------------------------------
     def compose(self) -> ComposeResult:
         yield Header()
-        with TabbedContent():
-            with TabPane("Dashboard", id="dashboard"):
-                with VerticalScroll():
-                    yield Static(id="dashboard-body", classes="section")
+        with TabbedContent(initial="dashboard"):
+            with TabPane("Status", id="dashboard"):
+                with Vertical():
+                    yield Static(id="summary", classes="banner")
+                    with Horizontal(classes="actions"):
+                        yield Button("Run doctor", id="doctor-run", variant="primary")
+                        yield Button("Review full setup", id="preview-all", variant="success")
+                        yield Button("Fix selected", id="doctor-fix")
+                        yield Button("Show passing", id="doctor-show-ok")
+                    yield DataTable(id="doctor-table")
+                    yield Static(id="dashboard-hint", classes="hint")
             with TabPane("Secrets", id="secrets"):
                 with Vertical():
                     yield Static(
-                        "Values are read from the configured files or prompted. They are never displayed.",
+                        "Values come from files or prompts and are never displayed. A plain apply preserves secrets that are already set.",
                         classes="hint",
                     )
                     yield DataTable(id="secrets-table")
+                    yield Static(id="secret-detail", classes="hint")
                     with Horizontal(classes="actions"):
-                        yield Button("Set selected from source", id="secret-source", variant="primary")
-                        yield Button("Set selected from prompt", id="secret-prompt")
-                        yield Button("Doctor", id="secret-doctor")
+                        yield Button("Set from source", id="secret-source", variant="primary")
+                        yield Button("Set from prompt", id="secret-prompt")
+                        yield Button("Delete", id="secret-delete", variant="error")
             with TabPane("Variables", id="variables"):
                 with Vertical():
                     yield Static(
-                        "Public values. Empty optional variables are intentionally absent.",
+                        "Public values. Apply preserves a live value unless the name is listed under variable overrides in Settings.",
                         classes="hint",
                     )
                     yield DataTable(id="variables-table")
+                    yield Static(id="variable-detail", classes="hint")
                     with Horizontal(classes="actions"):
-                        yield Button("Edit selected", id="variable-edit", variant="primary")
+                        yield Button("Edit", id="variable-edit", variant="primary")
                         yield Button("Reset to default", id="variable-reset")
-            with TabPane("Sources", id="sources"):
+                        yield Button("Delete", id="variable-delete", variant="error")
+            with TabPane("OpenCode", id="opencode"):
                 with Vertical():
-                    yield Static(
-                        "File sources used by the file-backed secrets. Paths are repo-relative.",
-                        classes="hint",
-                    )
-                    yield DataTable(id="sources-table")
-            with TabPane("Doctor", id="doctor"):
-                with Vertical():
-                    yield Static(id="doctor-summary", classes="section")
-                    yield DataTable(id="doctor-table")
+                    with Horizontal(classes="toolbar"):
+                        yield Static("OPENCODE_CONFIG_JSON comes from this file. Keys stay hidden.", classes="hint")
                     with Horizontal(classes="actions"):
-                        yield Button("Run doctor", id="doctor-run", variant="primary")
-                        yield Button("Fix selected", id="doctor-fix")
-            with TabPane("Repo", id="repo"):
-                with Vertical():
-                    yield Static(id="repo-status", classes="section")
-                    with Horizontal(classes="actions"):
-                        yield Button("Seed / repair labels", id="run-labels")
-                        yield Button("Apply Actions policy", id="run-policy")
-                        yield Button("Apply ruleset", id="run-ruleset")
-                        yield Button("Run Agent Bootstrap", id="run-bootstrap")
-                    yield RichLog(id="repo-log", markup=False)
+                        yield Button("Save config", id="oc-save", variant="primary")
+                        yield Button("Save + set secrets", id="oc-save-secret", variant="success")
+                        yield Button("Reload", id="oc-reload")
+                    with VerticalScroll():
+                        yield Static(id="oc-status", classes="banner")
+                        with Card("Config file"):
+                            yield Static(id="oc-file-hint", classes="hint")
+                            yield Button("Create from the permissions example", id="oc-create", variant="primary")
+                        with Card("Models"):
+                            yield Label("Main model (provider/model)")
+                            yield Input(id="oc-model", placeholder="provider/model")
+                            yield Label("Small model (provider/model)")
+                            yield Input(id="oc-small", placeholder="provider/model")
+                        with Card("Plugins (one per line)"):
+                            yield TextArea(id="oc-plugins")
+                        with Card("Instructions (one per line)"):
+                            yield TextArea(id="oc-instructions")
+                        with Card("Providers"):
+                            yield DataTable(id="oc-providers")
+                            yield Label("API key for the selected provider (hidden; blank keeps it)")
+                            yield Input(id="oc-key", password=True)
+                            with Horizontal(classes="actions"):
+                                yield Button("Set API key", id="oc-key-set")
+                                yield Button("Add provider", id="oc-provider-add")
+                        with Card("Permission profile"):
+                            yield TextArea(id="oc-permission")
+                            yield Static(id="oc-drift", classes="hint")
+                            with Horizontal(classes="actions"):
+                                yield Button("Use example permissions", id="oc-perm-example")
+                                yield Button("Add missing example rules", id="oc-perm-merge")
+                                yield Button("Check against the example", id="oc-perm-check")
+                        with Card("Magic Context"):
+                            yield Static(id="mc-status", classes="hint")
+                            yield TextArea(id="mc-text")
+                            with Horizontal(classes="actions"):
+                                yield Button("Create from the example", id="mc-create")
             with TabPane("OpenShare", id="openshare"):
-                with VerticalScroll():
-                    yield Static(id="os-status", classes="section")
-                    yield Label("Worker URL")
-                    yield Input(id="os-worker", placeholder="https://openshare.example.com")
-                    yield Label("Scoped token (hidden; leave blank to keep)")
-                    yield Input(id="os-token", password=True)
-                    yield Label("Viewer login")
-                    yield Input(id="os-login")
-                    yield Label("Viewer password (hidden; leave blank to keep)")
-                    yield Input(id="os-password", password=True)
-                    yield Label("TTL hours")
-                    yield Input(id="os-ttl", type="integer")
-                    yield Label("Share mode (all or manual)")
-                    yield Input(id="os-mode")
-                    yield Label("Model label")
-                    yield Input(id="os-model-label")
-                    yield Label("Announce on stderr")
-                    yield Switch(id="os-announce")
-                    yield Label("Meta repo")
-                    yield Input(id="os-meta-repo")
-                    yield Label("Meta run")
-                    yield Input(id="os-meta-run")
-                    yield Label("Meta lane")
-                    yield Input(id="os-meta-lane")
-                    yield Label("Bundle target (blank = released master)")
-                    yield Input(id="os-bundle")
-                    with Horizontal(classes="actions"):
-                        yield Button("Write starter config", id="os-starter")
-                        yield Button("Save config", id="os-save", variant="primary")
-                        yield Button("Save + set secret", id="os-save-secret")
-                        yield Button("Apply bundle target", id="os-bundle-apply")
-                        yield Button("Reload", id="os-refresh")
-                    yield Static(id="os-help", classes="hint")
-            with TabPane("Files", id="files"):
                 with Vertical():
-                    yield Static(
-                        "Edit the public configuration files. Saving writes the local checkout; "
-                        "commit and push to deploy them.",
-                        classes="hint",
-                    )
-                    yield DataTable(id="files-table")
-                    yield Static(id="file-title", classes="section")
-                    yield TextArea(id="file-editor")
                     with Horizontal(classes="actions"):
-                        yield Button("Open selected", id="file-open", variant="primary")
-                        yield Button("Save file", id="file-save")
-                        yield Button("Reload file", id="file-reload")
-                        yield Button("Repair live labels", id="file-repair-labels")
+                        yield Button("Create from the example", id="os-starter")
+                        yield Button("Save config", id="os-save", variant="primary")
+                        yield Button("Save + set secret", id="os-save-secret", variant="success")
+                        yield Button("Disable live sharing", id="os-disable", variant="error")
+                        yield Button("Reload", id="os-refresh")
+                    with VerticalScroll():
+                        yield Static(id="os-status", classes="banner")
+                        with Card("Worker"):
+                            yield Label("Worker URL")
+                            yield Input(id="os-worker", placeholder="https://openshare.example.com")
+                            with Horizontal(classes="actions"):
+                                yield Button("Test connection", id="os-test")
+                            yield Static(id="os-health", classes="hint")
+                        with Card("Credentials"):
+                            yield Label("Scoped token (hidden; blank keeps it)")
+                            yield Input(id="os-token", password=True)
+                            yield Label("Viewer login")
+                            yield Input(id="os-login")
+                            yield Label("Viewer password (hidden; blank keeps it)")
+                            yield Input(id="os-password", password=True)
+                            with Horizontal(classes="actions"):
+                                yield Button("Mint a scoped token", id="os-mint")
+                        with Card("Sharing"):
+                            yield Label("TTL hours")
+                            yield Input(id="os-ttl", type="integer")
+                            yield Label("Share mode")
+                            yield Select(
+                                [("all: every session shares", "all"), ("manual: only designated sessions", "manual")],
+                                value="all",
+                                allow_blank=False,
+                                id="os-mode",
+                            )
+                            yield Label("Model label")
+                            yield Input(id="os-model-label")
+                            yield Label("Announce on stderr")
+                            yield Switch(id="os-announce")
+                        with Card("Labels sent to the worker"):
+                            yield Label("Repository")
+                            yield Input(id="os-meta-repo")
+                            yield Label("Run")
+                            yield Input(id="os-meta-run")
+                            yield Label("Lane")
+                            yield Input(id="os-meta-lane")
+                        with Card("Plugin bundle"):
+                            yield Select(
+                                [
+                                    ("Released master (default)", "master"),
+                                    ("Official dev branch", "dev"),
+                                    ("Custom URL", "custom"),
+                                ],
+                                value="master",
+                                allow_blank=False,
+                                id="os-bundle",
+                            )
+                            yield Input(id="os-bundle-custom", placeholder="https://.../openshare.js")
+                            with Horizontal(classes="actions"):
+                                yield Button("Apply bundle target", id="os-bundle-apply")
+            with TabPane("Repo", id="repo"):
+                with VerticalScroll():
+                    with HorizontalGroup(classes="cards"):
+                        with Card("Labels"):
+                            yield Static(id="repo-labels", classes="hint")
+                            yield Button("Seed / repair", id="run-labels")
+                        with Card("Actions policy"):
+                            yield Static(id="repo-policy", classes="hint")
+                            yield Button("Apply", id="run-policy")
+                        with Card("Ruleset"):
+                            yield Static(id="repo-ruleset", classes="hint")
+                            yield Button("Apply", id="run-ruleset")
+                        with Card("Bootstrap"):
+                            yield Static("Seeds the default variables and labels; never overwrites.", classes="hint")
+                            yield Button("Dispatch", id="run-bootstrap")
+                    with Card("Repository settings files"):
+                        yield Static(
+                            "Saving shows a diff and writes this checkout; commit and push to deploy. Prompts, workflows and scripts are edited in an IDE.",
+                            classes="hint",
+                        )
+                        yield Select(
+                            [(entry.title, entry.path) for entry in self.file_entries],
+                            value=self.file_entries[0].path,
+                            allow_blank=False,
+                            id="repo-file",
+                        )
+                        yield TextArea(id="repo-file-editor")
+                        yield Static(id="repo-file-error", classes="hint")
+                        with Horizontal(classes="actions"):
+                            yield Button("Save file", id="file-save", variant="primary")
+                            yield Button("Reload file", id="file-reload")
             with TabPane("Settings", id="settings"):
-                with VerticalScroll():
-                    yield Label("Repository")
-                    yield Input(id="cfg-repo", placeholder="owner/repo")
-                    yield Label("Dry run (on means nothing is written)")
-                    yield Switch(value=True, id="cfg-dry")
-                    yield Label("OpenCode config file")
-                    yield Input(id="cfg-custom", placeholder="custom_providers.json")
-                    yield Label("Magic Context config file")
-                    yield Input(id="cfg-magic", placeholder="magic_context.config.jsonc")
-                    yield Label("OpenShare config file")
-                    yield Input(id="cfg-openshare", placeholder=".github/plugins/openshare.ci.config.json")
-                    yield Label("Bot token file")
-                    yield Input(id="cfg-token", placeholder="token.txt")
-                    yield Label("App private key file (PEM)")
-                    yield Input(id="cfg-bot-private", placeholder="path/to/app.private-key.pem")
-                    yield Label("Session artifact public key file (PEM)")
-                    yield Input(id="cfg-artifact-pub", placeholder="path/to/public.pem")
-                    yield Label("State key file (optional; otherwise prompt or generate)")
-                    yield Input(id="cfg-state-key", placeholder="path/to/state.key")
-                    yield Label("Actions policy name")
-                    yield Input(id="cfg-policy-name", placeholder="Allow pull_request_target for agent PR triggers")
-                    yield Label("Actions policy workflows (comma-separated)")
-                    yield Input(id="cfg-policy-workflows")
-                    yield Label("Actions policy allowed events (comma-separated)")
-                    yield Input(id="cfg-policy-events")
-                    yield Label("Actions policy enforcement (active, disabled, evaluate)")
-                    yield Input(id="cfg-policy-enforcement")
-                    yield Label("Ruleset name")
-                    yield Input(id="cfg-ruleset-name", placeholder="Base branch protection")
-                    yield Label("Ruleset branches (comma-separated)")
-                    yield Input(id="cfg-ruleset-branches")
-                    yield Label("Ruleset required status checks (comma-separated)")
-                    yield Input(id="cfg-ruleset-checks")
-                    yield Label("Ruleset required approvals (0 is required for bot merges)")
-                    yield Input(id="cfg-ruleset-approvals", type="integer")
-                    yield Label("Ruleset bypass role id (5 is Repository Admin)")
-                    yield Input(id="cfg-ruleset-bypass", type="integer")
-                    yield Label("Ruleset required status integration id (0 = any source; the App ID pins it)")
-                    yield Input(id="cfg-ruleset-integration", type="integer")
-                    yield Label("Ruleset enforcement (active, disabled, evaluate)")
-                    yield Input(id="cfg-ruleset-enforcement")
-                    yield Label("Variable overrides (one NAME=value per line; these are written on apply)")
-                    yield TextArea(id="cfg-variable-overrides")
+                with Vertical():
                     with Horizontal(classes="actions"):
-                        yield Button("Save config", id="save-settings", variant="primary")
-                        yield Button("Reload config", id="cfg-reload")
+                        yield Button("Save settings", id="save-settings", variant="primary")
+                        yield Button("Reload", id="cfg-reload")
                         yield Button("Generate state key", id="cfg-gen-state")
-            with TabPane("Help", id="help"):
-                with VerticalScroll():
-                    yield Static(id="help-body", classes="section")
+                        yield Button("Save as profile for this repository", id="cfg-profile-save")
+                    with VerticalScroll():
+                        yield Static("The control center's own config: control-center.toml. Paths and public values only.", classes="hint")
+                        with Card("Repository"):
+                            yield Label("Repository (owner/name)")
+                            yield Input(id="cfg-repo", placeholder="owner/repo")
+                            yield Static(id="cfg-profile", classes="hint")
+                            yield Label("Dry run (on: every apply is a preview)")
+                            yield Switch(value=True, id="cfg-dry")
+                            yield Label("Also re-set existing secrets from their files on apply")
+                            yield Switch(value=False, id="cfg-reset")
+                        with Card("File paths"):
+                            for key, label in (
+                                ("custom", "OpenCode config"),
+                                ("magic", "Magic Context config"),
+                                ("openshare", "OpenShare config"),
+                                ("token", "Bot token file"),
+                                ("bot_private", "App private key (PEM)"),
+                                ("artifact_pub", "Artifact public key (PEM)"),
+                                ("state_key", "State key file"),
+                            ):
+                                yield Label(label)
+                                yield Input(id=f"cfg-{key}")
+                        with Card("Actions policy"):
+                            yield Label("Name")
+                            yield Input(id="cfg-policy-name")
+                            yield Label("Workflows (comma-separated)")
+                            yield Input(id="cfg-policy-workflows")
+                            yield Label("Allowed events (comma-separated)")
+                            yield Input(id="cfg-policy-events")
+                            yield Label("Enforcement (active, disabled, evaluate)")
+                            yield Input(id="cfg-policy-enforcement")
+                        with Card("Ruleset"):
+                            yield Label("Name")
+                            yield Input(id="cfg-ruleset-name")
+                            yield Label("Branches (comma-separated)")
+                            yield Input(id="cfg-ruleset-branches")
+                            yield Label("Required status checks (comma-separated)")
+                            yield Input(id="cfg-ruleset-checks")
+                            yield Label("Required approvals (0 lets the bot merge)")
+                            yield Input(id="cfg-ruleset-approvals", type="integer")
+                            yield Label("Bypass role id (5 is Repository Admin)")
+                            yield Input(id="cfg-ruleset-bypass", type="integer")
+                            yield Label("Required status integration id (0 = any source; the App ID pins it)")
+                            yield Input(id="cfg-ruleset-integration", type="integer")
+                            yield Label("Enforcement (active, disabled, evaluate)")
+                            yield Input(id="cfg-ruleset-enforcement")
+                        with Card("Variable overrides"):
+                            yield Static("One NAME=value per line. A listed name is written on apply even when it already exists.", classes="hint")
+                            yield TextArea(id="cfg-variable-overrides")
         yield Footer()
 
-    # Lifecycle ------------------------------------------------------------
+    # Lifecycle -------------------------------------------------------------
     def on_mount(self) -> None:
-        self.refresh_all()
+        self._update_sub_title()
+        self.action_refresh(silent=True)
 
-    def refresh_all(self) -> None:
-        self.refresh_secrets()
-        self.refresh_variables()
-        self.refresh_sources()
-        self.refresh_dashboard()
-        self.refresh_repo()
-        self.refresh_files()
-        self.refresh_openshare()
-        self.refresh_settings()
+    def _update_sub_title(self) -> None:
+        mode = "dry run" if self.gh.dry_run else "APPLY"
+        self.sub_title = f"{self.config.repo}  ·  {mode}" + (
+            f"  ·  profile {self.config.profile}" if self.config.profile else ""
+        )
 
-    # Tables ---------------------------------------------------------------
-    def _prepare(self, table_id: str, columns: list[str]) -> DataTable:
+    def action_refresh(self, silent: bool = False) -> None:
+        self.query_one("#summary", Static).update("Loading live state…")
+        self.load_state(silent)
+
+    @work(thread=True, exclusive=True, group="load")
+    def load_state(self, silent: bool = False) -> None:
+        live = Live()
+        try:
+            live.secrets = self.gh.secret_list()
+            live.variables = self.gh.variable_list()
+            live.labels = self.gh.label_list()
+            live.report = run_doctor(self.config, self.gh)
+        except GhError as exc:
+            live.error = str(exc)
+        except Exception as exc:  # noqa: BLE001 - the UI must survive a bad state
+            live.error = f"{type(exc).__name__}: {exc}"
+        self.call_from_thread(self._render, live, silent)
+
+    def action_tab(self, tab_id: str) -> None:
+        self.query_one(TabbedContent).active = tab_id
+
+    def action_doctor(self) -> None:
+        self.action_tab("dashboard")
+        self.action_refresh()
+
+    def action_apply_all(self) -> None:
+        plan = plan_all(self.config, self.gh, prompt_values=self.prompt_values, reset_secrets=self.config.reset_secrets)
+        self.review(plan)
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
+
+    # Rendering -------------------------------------------------------------
+    def _render(self, live: Live, silent: bool = False) -> None:
+        self.live = live
+        self._update_sub_title()
+        self._render_dashboard()
+        self._render_secrets()
+        self._render_variables()
+        if not self._dirty("opencode"):
+            self.fill_opencode()
+        if not self._dirty("openshare"):
+            self.fill_openshare()
+        self.render_repo_cards()
+        self.load_repo_file()
+        if not self._dirty("settings"):
+            self.fill_settings()
+        if live.error:
+            self.notify(f"live state incomplete: {live.error}", severity="error")
+        elif not silent:
+            self.notify("refreshed")
+
+    def _table(self, table_id: str, columns: list[str]) -> DataTable:
         table = self.query_one(f"#{table_id}", DataTable)
+        if len(table.columns) != len(columns):
+            table.clear(columns=True)
         if not table.columns:
             table.add_columns(*columns)
-        if table.cursor_type != "row":
-            table.cursor_type = "row"
+        table.cursor_type = "row"
         return table
 
-    def refresh_secrets(self) -> None:
+    def _selected(self, table_id: str) -> str:
+        table = self.query_one(f"#{table_id}", DataTable)
         try:
-            self.secret_names = set(self.gh.secret_list())
-        except GhError as exc:
-            self.secret_names = set()
-            self.notify(f"cannot list secrets: {exc}", severity="error")
-        table = self._prepare("secrets-table", ["Secret", "State", "Source"])
+            key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+        except Exception:  # noqa: BLE001 - an empty table has no row
+            return ""
+        return str(key.value or "")
+
+    def _snapshot(self, key: str, value: str) -> None:
+        self._snapshots[key] = value
+
+    def _dirty(self, key: str) -> bool:
+        if key not in self._snapshots:
+            return False
+        return self._form_snapshot(key) != self._snapshots[key]
+
+    def _form_snapshot(self, key: str) -> str:
+        ids = {
+            "opencode": ["oc-model", "oc-small", "oc-plugins", "oc-instructions", "oc-permission", "mc-text", "oc-key"],
+            "openshare": [
+                "os-worker", "os-token", "os-login", "os-password", "os-ttl", "os-model-label",
+                "os-meta-repo", "os-meta-run", "os-meta-lane", "os-bundle-custom",
+            ],
+            "settings": [
+                "cfg-repo", "cfg-custom", "cfg-magic", "cfg-openshare", "cfg-token", "cfg-bot_private",
+                "cfg-artifact_pub", "cfg-state_key", "cfg-policy-name", "cfg-policy-workflows",
+                "cfg-policy-events", "cfg-policy-enforcement", "cfg-ruleset-name", "cfg-ruleset-branches",
+                "cfg-ruleset-checks", "cfg-ruleset-approvals", "cfg-ruleset-bypass", "cfg-ruleset-integration",
+                "cfg-ruleset-enforcement", "cfg-variable-overrides",
+            ],
+        }[key]
+        parts = []
+        for widget_id in ids:
+            widget = self.query_one(f"#{widget_id}")
+            parts.append(widget.text if isinstance(widget, TextArea) else widget.value)
+        if key == "opencode":
+            parts.append(json.dumps(self.oc.masked(), sort_keys=True) if self.oc else "")
+        if key == "openshare":
+            parts.append(str(self.query_one("#os-mode", Select).value))
+            parts.append(str(self.query_one("#os-announce", Switch).value))
+            parts.append(str(self.query_one("#os-bundle", Select).value))
+        if key == "settings":
+            parts.append(str(self.query_one("#cfg-dry", Switch).value))
+            parts.append(str(self.query_one("#cfg-reset", Switch).value))
+        return "\x1f".join(parts)
+
+    def _mark(self, key: str) -> None:
+        self._snapshot(key, self._form_snapshot(key))
+
+    def _render_dashboard(self) -> None:
+        report = self.live.report
+        secrets_set = sum(1 for e in catalog.SECRETS if e.name in self.live.secrets)
+        variables_set = sum(1 for e in catalog.VARIABLES if e.name in self.live.variables)
+        summary = Text()
+        if report is None:
+            summary.append("Doctor unavailable", style="red")
+        else:
+            summary.append(f"{report.fail} fail", style="red")
+            summary.append("   ")
+            summary.append(f"{report.warn} warn", style="yellow")
+            summary.append("   ")
+            summary.append(f"{report.ok} ok", style="green")
+        summary.append(
+            f"      secrets {secrets_set}/{len(catalog.SECRETS)} set   variables {variables_set}/{len(catalog.VARIABLES)} set",
+            style="dim",
+        )
+        self.query_one("#summary", Static).update(summary)
+        table = self._table("doctor-table", ["Status", "Check", "Detail", "Fix"])
+        table.clear()
+        if report is None:
+            return
+        rows = report.ordered()
+        problems = [check for check in rows if check.status != "ok"]
+        if not self.show_ok and problems:
+            rows = problems
+        for index, check in enumerate(rows):
+            table.add_row(
+                check.status, check.name, check.detail[:220], check.fix or "", key=f"{index}:{check.name}"
+            )
+        toggle = self.query_one("#doctor-show-ok", Button)
+        toggle.disabled = not problems
+        toggle.label = "Show passing" if rows is problems else "Hide passing"
+        self._doctor_rows = rows
+        hint = "Fix applies a mechanical fix after a diff. Enter opens the screen that owns the check."
+        if self._last:
+            hint = f"{self._last}\n{hint}"
+        self.query_one("#dashboard-hint", Static).update(hint)
+
+    def _toggle_passing(self) -> None:
+        self.show_ok = not self.show_ok
+        self._render_dashboard()
+
+    def _render_secrets(self) -> None:
+        table = self._table("secrets-table", ["Secret", "State", "Source", "Updated"])
         table.clear()
         for entry in catalog.SECRETS:
-            state = "set" if entry.name in self.secret_names else "missing" if entry.required else "optional"
-            table.add_row(entry.name, state, self._source_label(entry), key=entry.name)
+            updated = self.live.secrets.get(entry.name)
+            state = "set" if updated else ("missing" if entry.required else "optional")
+            table.add_row(entry.name, state, self._source_label(entry), updated or "", key=entry.name)
+        self._show_secret_detail(self._selected("secrets-table"))
 
-    def refresh_variables(self) -> None:
-        try:
-            self.variable_values = self.gh.variable_list()
-        except GhError as exc:
-            self.variable_values = {}
-            self.notify(f"cannot list variables: {exc}", severity="error")
-        table = self._prepare("variables-table", ["Variable", "State", "Value"])
+    def _render_variables(self) -> None:
+        table = self._table("variables-table", ["Variable", "State", "Value"])
         table.clear()
         for entry in catalog.VARIABLES:
-            value = self.variable_values.get(entry.name)
-            state = "set" if value is not None else "absent"
-            shown = (value or "")[:48]
-            table.add_row(entry.name, state, shown, key=entry.name)
-
-    def refresh_sources(self) -> None:
-        table = self._prepare("sources-table", ["Secret", "Path", "State"])
-        table.clear()
-        for entry in catalog.SECRETS:
-            if entry.source not in {"file-json", "file-jsonc", "file-pem", "file-text"}:
-                continue
-            try:
-                resolved = resolve(entry, self.config, gh=self.gh)
-                self.sources[entry.name] = resolved.source
-                state = "ok" if not resolved.warnings else "warn: " + "; ".join(resolved.warnings)
-            except SourceError as exc:
-                self.sources[entry.name] = ""
-                state = f"missing or invalid: {exc}"
-            table.add_row(entry.name, self._source_label(entry), state, key=entry.name)
-
-    def refresh_dashboard(self) -> None:
-        secret_set = len([e for e in catalog.SECRETS if e.name in self.secret_names])
-        variable_set = len([e for e in catalog.VARIABLES if e.name in self.variable_values])
-        body = (
-            f"Repository: {self.config.repo}\n"
-            f"Root: {self.config.repo_root}\n"
-            f"Mode: {'dry run' if self.gh.dry_run else 'APPLY'}\n\n"
-            f"Secrets set: {secret_set}/{len(catalog.SECRETS)}\n"
-            f"Variables set: {variable_set}/{len(catalog.VARIABLES)}\n"
-            f"Config: {self.config.config_path or 'not created yet'}\n\n"
-            "r refreshes, ctrl+d runs the doctor, a applies (with a confirmation when not in dry run)."
-        )
-        self.query_one("#dashboard-body", Static).update(body)
-
-    def refresh_repo(self) -> None:
-        rows = [
-            f"Dry run: {'on' if self.gh.dry_run else 'off'}",
-            f"Labels palette: {self.config.repo_root / '.github' / 'labels.txt'}",
-            f"Actions policy: {self.config.policy.name}",
-            f"Ruleset: {self.config.ruleset.name} (requires {', '.join(self.config.ruleset.required_status_checks)})",
-            "",
-            "A dry run only prints the planned writes. Toggle dry run off in the config to apply.",
-        ]
-        self.query_one("#repo-status", Static).update("\n".join(rows))
-        self.query_one("#help-body", Static).update(
-            "Docs live in docs/.\n\n"
-            "- Configuration: docs/configuration.md\n"
-            "- Getting started: docs/getting-started.md\n"
-            "- Security: docs/security.md\n"
-            "- Workflows: docs/workflows/overview.md\n"
-            "- Control center: tools/control-center/README.md\n\n"
-            "Settings edits the config, including the policy, ruleset and variable overrides. "
-            "Secrets are read from files or prompted; they are never written to the config. "
-            "Apply preserves live variables unless a name is listed under variable overrides."
-        )
+            value = self.live.variables.get(entry.name)
+            shown = (value if value is not None else f"(absent; default {entry.default or 'empty'})")[:60]
+            table.add_row(entry.name, "set" if value is not None else "absent", shown, key=entry.name)
+        self._show_variable_detail(self._selected("variables-table"))
 
     def _source_label(self, entry: catalog.Entry) -> str:
-        if entry.source == "prompt":
-            return "prompt"
-        if entry.source == "generate":
-            return self.config.paths.state_key or "generate on first set"
-        if entry.source == "auto":
-            return "explicit"
-        if entry.source == "literal":
-            return "config/default"
         mapping = {
-            "OPENCODE_CONFIG_JSON": self.config.paths.custom_providers,
-            "MAGIC_CONTEXT_CONFIG_JSON": self.config.paths.magic_context,
-            "OPENSHARE_CONFIG_JSON": self.config.paths.openshare,
+            OPENCODE_SECRET: self.config.paths.custom_providers,
+            MAGIC_SECRET: self.config.paths.magic_context,
+            OPENSHARE_SECRET: self.config.paths.openshare,
             "ACCOUNT_GH_TOKEN": self.config.paths.bot_token,
             "BOT_PRIVATE_KEY": self.config.paths.bot_private_key,
             "SESSION_ARTIFACT_PUBKEY": self.config.paths.artifact_pubkey,
             "SESSION_STATE_KEY": self.config.paths.state_key,
         }
+        if entry.source == "prompt":
+            return "prompt"
+        if entry.source == "generate":
+            return self.config.paths.state_key or "generate when set"
         return mapping.get(entry.name) or entry.path
 
-    def _settings_values(self) -> dict[str, str]:
-        return {
-            "repo": self.query_one("#cfg-repo", Input).value,
-            "dry": "on" if self.query_one("#cfg-dry", Switch).value else "off",
-            "custom": self.query_one("#cfg-custom", Input).value,
-            "magic": self.query_one("#cfg-magic", Input).value,
-            "openshare": self.query_one("#cfg-openshare", Input).value,
-            "token": self.query_one("#cfg-token", Input).value,
-            "bot_private": self.query_one("#cfg-bot-private", Input).value,
-            "artifact_pub": self.query_one("#cfg-artifact-pub", Input).value,
-            "state_key": self.query_one("#cfg-state-key", Input).value,
-            "policy_name": self.query_one("#cfg-policy-name", Input).value,
-            "policy_workflows": self.query_one("#cfg-policy-workflows", Input).value,
-            "policy_events": self.query_one("#cfg-policy-events", Input).value,
-            "policy_enforcement": self.query_one("#cfg-policy-enforcement", Input).value,
-            "ruleset_name": self.query_one("#cfg-ruleset-name", Input).value,
-            "ruleset_branches": self.query_one("#cfg-ruleset-branches", Input).value,
-            "ruleset_checks": self.query_one("#cfg-ruleset-checks", Input).value,
-            "ruleset_approvals": self.query_one("#cfg-ruleset-approvals", Input).value,
-            "ruleset_bypass": self.query_one("#cfg-ruleset-bypass", Input).value,
-            "ruleset_integration": self.query_one("#cfg-ruleset-integration", Input).value,
-            "ruleset_enforcement": self.query_one("#cfg-ruleset-enforcement", Input).value,
-            "overrides": self.query_one("#cfg-variable-overrides", TextArea).text,
-        }
+    def _show_secret_detail(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if entry is None:
+            self.query_one("#secret-detail", Static).update("Select a secret to see what it is for.")
+            return
+        docs = f"docs/{entry.docs}" if entry.docs else "docs/configuration.md"
+        self.query_one("#secret-detail", Static).update(f"{entry.description}  ({docs})")
 
-    def refresh_settings(self) -> None:
-        self.query_one("#cfg-repo", Input).value = self.config.repo
-        self.query_one("#cfg-dry", Switch).value = self.config.dry_run
-        self.query_one("#cfg-custom", Input).value = self.config.paths.custom_providers
-        self.query_one("#cfg-magic", Input).value = self.config.paths.magic_context
-        self.query_one("#cfg-openshare", Input).value = self.config.paths.openshare
-        self.query_one("#cfg-token", Input).value = self.config.paths.bot_token
-        self.query_one("#cfg-bot-private", Input).value = self.config.paths.bot_private_key
-        self.query_one("#cfg-artifact-pub", Input).value = self.config.paths.artifact_pubkey
-        self.query_one("#cfg-state-key", Input).value = self.config.paths.state_key
-        self.query_one("#cfg-policy-name", Input).value = self.config.policy.name
-        self.query_one("#cfg-policy-workflows", Input).value = ", ".join(
-            self.config.policy.workflows
-        )
-        self.query_one("#cfg-policy-events", Input).value = ", ".join(
-            self.config.policy.allowed_events
-        )
-        self.query_one("#cfg-policy-enforcement", Input).value = self.config.policy.enforcement
-        self.query_one("#cfg-ruleset-name", Input).value = self.config.ruleset.name
-        self.query_one("#cfg-ruleset-branches", Input).value = ", ".join(
-            self.config.ruleset.branches
-        )
-        self.query_one("#cfg-ruleset-checks", Input).value = ", ".join(
-            self.config.ruleset.required_status_checks
-        )
-        self.query_one("#cfg-ruleset-approvals", Input).value = str(
-            self.config.ruleset.required_approvals
-        )
-        self.query_one("#cfg-ruleset-bypass", Input).value = str(self.config.ruleset.bypass_role)
-        self.query_one("#cfg-ruleset-integration", Input).value = str(
-            self.config.ruleset.required_status_integration_id
-        )
-        self.query_one("#cfg-ruleset-enforcement", Input).value = self.config.ruleset.enforcement
-        self.query_one("#cfg-variable-overrides", TextArea).text = "\n".join(
-            f"{name}={value}" for name, value in self.config.variables.items()
-        )
-        self._settings_snapshot = self._settings_values()
+    def _show_variable_detail(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if entry is None:
+            self.query_one("#variable-detail", Static).update("Select a variable to see what it is for.")
+            return
+        docs = f"docs/{entry.docs}" if entry.docs else "docs/configuration.md"
+        self.query_one("#variable-detail", Static).update(f"{entry.description}  ({docs})")
 
-    def _settings_dirty(self) -> bool:
-        return self._settings_values() != self._settings_snapshot
+    # Review and execute ----------------------------------------------------
+    def review(self, plan: Plan, after: Callable[[], None] | None = None) -> None:
+        """Show the diff; apply only after confirmation."""
+        if not plan.changes and not plan.errors:
+            self.notify(f"{plan.title}: nothing to change", severity="information")
+            return
+        mode = "dry run: nothing will be written" if self.gh.dry_run else f"writes to {self.config.repo}"
+        summary = f"{len(plan.changes)} change(s)  ·  {mode}"
+        if plan.errors:
+            summary += f"  ·  {len(plan.errors)} error(s) block the apply"
+        label = "Apply (dry run)" if self.gh.dry_run else "Apply"
+        self.push_screen(DiffScreen(plan.title, summary, plan.lines(), label), lambda ok: self.execute(plan, after) if ok else None)
 
-    def _save_settings(self) -> None:
-        values = self._settings_values()
-        repo = values["repo"].strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo.split("/"):
-            self.notify("repository must be owner/name", severity="error")
-            return
-        if not values["custom"].strip():
-            self.notify("OpenCode config path cannot be empty", severity="error")
-            return
-        if not values["policy_name"].strip() or not values["ruleset_name"].strip():
-            self.notify("policy and ruleset names cannot be empty", severity="error")
-            return
-        if values["policy_enforcement"] not in ENFORCEMENT:
-            self.notify("policy enforcement must be active, disabled or evaluate", severity="error")
-            return
-        if values["ruleset_enforcement"] not in ENFORCEMENT:
-            self.notify("ruleset enforcement must be active, disabled or evaluate", severity="error")
-            return
+    def execute(self, plan: Plan, after: Callable[[], None] | None = None) -> None:
+        self.push_screen(Working("Applying…"))
+        self.run_plan(plan, after)
+
+    @work(thread=True, exclusive=True, group="apply")
+    def run_plan(self, plan: Plan, after: Callable[[], None] | None = None) -> None:
+        result = plan.execute()
+        self.call_from_thread(self._applied, result, after)
+
+    def _applied(self, result: ApplyResult, after: Callable[[], None] | None = None) -> None:
+        if isinstance(self.screen, Working):
+            self.pop_screen()
+        verb = "Preview" if self.gh.dry_run else "Applied"
+        self._last = f"{verb}: {len(result.actions)} write(s), {len(result.skipped)} unchanged, {len(result.errors)} error(s)"
+        self.notify(self._last, severity="error" if result.errors else "information")
+        if after:
+            after()
+        self.action_refresh(silent=True)
+
+    # Doctor fixes ----------------------------------------------------------
+    def _doctor_check(self, key: str) -> Check | None:
         try:
-            approvals = int(values["ruleset_approvals"] or "0")
-            bypass = int(values["ruleset_bypass"] or "5")
-            integration = int(values["ruleset_integration"] or "0")
-        except ValueError:
-            self.notify("approvals, bypass role and integration id must be integers", severity="error")
+            return self._doctor_rows[int(key.split(":", 1)[0])]
+        except (ValueError, IndexError, AttributeError):
+            return None
+
+    def _fix_selected(self) -> None:
+        check = self._doctor_check(self._selected("doctor-table"))
+        if check is None:
             return
-        if approvals < 0 or bypass < 0 or integration < 0:
-            self.notify("approvals, bypass role and integration id cannot be negative", severity="error")
+        if check.action == "policy":
+            self.review(plan_policy(self.config, self.gh))
+        elif check.action == "ruleset":
+            self.review(plan_ruleset(self.config, self.gh))
+        elif check.action == "labels":
+            self.review(plan_labels(self.config, self.gh))
+        elif check.screen:
+            self.action_tab(check.screen)
+            self.notify(f"{check.name}: fix it on the {check.screen} screen", severity="warning")
+
+    # Secrets ---------------------------------------------------------------
+    def _set_secret_from_source(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if entry is None or entry.kind != "secret":
             return
-        workflows = _split_list(values["policy_workflows"])
-        events = _split_list(values["policy_events"])
-        branches = _split_list(values["ruleset_branches"])
-        checks = _split_list(values["ruleset_checks"])
-        if not workflows or not events or not branches or not checks:
-            self.notify("policy and ruleset lists cannot be empty", severity="error")
+        if entry.source == "prompt":
+            self._prompt_secret(name)
             return
-        if any(not item.endswith((".yml", ".yaml")) for item in workflows):
-            self.notify("policy workflows must be .yml or .yaml paths", severity="error")
+        self.review(plan_secrets(self.config, self.gh, only={name}, prompt_values=self.prompt_values))
+
+    def _prompt_secret(self, name: str, value: str | None = None) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if entry is None or entry.kind != "secret":
             return
-        overrides: dict[str, str] = {}
-        for line in values["overrides"].splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                self.notify(f"variable override must be NAME=value: {line}", severity="error")
-                return
-            name, value = line.split("=", 1)
-            name = name.strip()
-            entry = catalog.BY_NAME.get(name)
-            if entry is None:
-                overrides[name] = value.strip()
-                continue
-            if entry.kind != "variable":
-                self.notify(f"{name} is a secret and is not stored in the config", severity="error")
-                return
-            try:
-                validate(entry, value.strip(), repo_root=self.config.repo_root)
-            except SourceError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            overrides[name] = value.strip()
-        self.config.repo = repo
-        self.config.dry_run = self.query_one("#cfg-dry", Switch).value
-        self.config.paths.custom_providers = values["custom"].strip()
-        self.config.paths.magic_context = values["magic"].strip()
-        self.config.paths.openshare = values["openshare"].strip()
-        self.config.paths.bot_token = values["token"].strip()
-        self.config.paths.bot_private_key = values["bot_private"].strip()
-        self.config.paths.artifact_pubkey = values["artifact_pub"].strip()
-        self.config.paths.state_key = values["state_key"].strip()
-        self.config.policy.name = values["policy_name"].strip()
-        self.config.policy.workflows = workflows
-        self.config.policy.allowed_events = events
-        self.config.policy.enforcement = values["policy_enforcement"]
-        self.config.ruleset.name = values["ruleset_name"].strip()
-        self.config.ruleset.branches = branches
-        self.config.ruleset.required_status_checks = checks
-        self.config.ruleset.required_approvals = approvals
-        self.config.ruleset.bypass_role = bypass
-        self.config.ruleset.required_status_integration_id = integration
-        self.config.ruleset.enforcement = values["ruleset_enforcement"]
-        self.config.variables = overrides
-        self.config.values.pop("BOT_APP_ID", None)
+        if value is not None:
+            self._finish_secret(name, value)
+            return
+        hint = entry.description
+        if entry.source.startswith("file-"):
+            hint += "\nThis sets the secret directly; the file source is not changed."
+        multiline = entry.validator in {"private-key", "public-key"}
+
+        def check(text: str) -> None:
+            validate(entry, text, repo_root=self.config.repo_root)
+
+        self.push_screen(
+            PromptScreen(f"Set {name}", hint, password=not multiline, multiline=multiline, validator=check),
+            lambda result: self._finish_secret(name, result) if result else None,
+        )
+
+    def _finish_secret(self, name: str, value: str) -> None:
+        entry = catalog.BY_NAME[name]
         try:
-            path = save_config(self.config)
-        except (OSError, UnicodeError, ValueError) as exc:
-            self.notify(f"cannot save config: {exc}", severity="error")
+            validate(entry, value, repo_root=self.config.repo_root)
+        except SourceError as exc:
+            self.notify(str(exc), severity="error")
             return
-        self.gh.repo = self.config.repo
-        self.gh.dry_run = self.config.dry_run
-        self.notify(f"config saved to {path.name}")
-        self.refresh_all()
+        self.prompt_values[name] = value
+        self.review(plan_secrets(self.config, self.gh, only={name}, prompt_values=self.prompt_values))
 
-    def _reload_settings(self) -> None:
-        if self._settings_dirty():
-            self.push_screen(
-                Confirm("Reload discards unsaved Settings edits. Continue?", "Reload"),
-                self._do_reload,
-            )
+    def _delete_secret(self, name: str) -> None:
+        if name:
+            self.review(plan_secret_delete(self.gh, name))
+
+    # Variables -------------------------------------------------------------
+    def _edit_variable(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if entry is None or entry.kind != "variable":
             return
-        self._do_reload(True)
+        current = self.live.variables.get(name, "")
 
-    def _do_reload(self, ok: bool | None) -> None:
-        if not ok:
+        def check(text: str) -> None:
+            if not text:
+                return
+            validate(entry, text, repo_root=self.config.repo_root)
+
+        self.push_screen(
+            PromptScreen(f"Edit {name}", entry.description, multiline=True, value=current, validator=check),
+            lambda result: self._set_variable(name, result),
+        )
+
+    def _set_variable(self, name: str, value: str | None) -> None:
+        if value is None:
             return
-        try:
-            self.config = load_config(self.config.repo_root, self.config.config_path)
-        except Exception as exc:  # noqa: BLE001
-            self.notify(f"cannot reload config: {exc}", severity="error")
+        if not value.strip():
+            self._reset_variable(name)
             return
-        self.gh.repo = self.config.repo
-        self.gh.dry_run = self.config.dry_run
-        self.refresh_all()
-        self.notify("config reloaded")
+        self.review(plan_variable_set(self.gh, name, value, self.live.variables.get(name)))
 
-    # Files -----------------------------------------------------------------
-    def refresh_files(self) -> None:
-        self.files = editable_files(self.config)
-        table = self._prepare("files-table", ["File", "Kind", "State"])
-        table.clear()
-        for entry in self.files:
-            path = self.config.repo_root / entry.path
-            table.add_row(
-                entry.path,
-                entry.kind,
-                "present" if path.exists() else "missing",
-                key=entry.path,
-            )
-
-    def _find_file(self, path: str) -> EditableFile | None:
-        return next((entry for entry in self.files if entry.path == path), None)
-
-    def _load_file(self, path: str) -> None:
-        entry = self._find_file(path)
+    def _reset_variable(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
         if entry is None:
             return
+        old = self.live.variables.get(name)
+        if entry.default:
+            self.review(plan_variable_set(self.gh, name, entry.default, old), f"Reset {name}")
+        else:
+            self.review(plan_variable_delete(self.gh, name, old))
+
+    def _delete_variable(self, name: str) -> None:
+        if name:
+            self.review(plan_variable_delete(self.gh, name, self.live.variables.get(name)))
+
+    # OpenCode --------------------------------------------------------------
+    def fill_opencode(self) -> None:
         try:
-            text = read_file(entry, self.config)
-        except FileError as exc:
+            self.oc = opencode.load(self.config)
+        except opencode.OpenCodeError as exc:
+            self.oc = None
+            self.query_one("#oc-status", Static).update(f"OpenCode config error: {exc}")
+        oc = self.oc
+        self._oc_masked = oc.masked_pretty() if oc else ""
+        self.query_one("#oc-model", Input).value = oc.model if oc else ""
+        self.query_one("#oc-small", Input).value = oc.small_model if oc else ""
+        self.query_one("#oc-plugins", TextArea).text = "\n".join(oc.plugins) if oc else ""
+        self.query_one("#oc-instructions", TextArea).text = "\n".join(oc.instructions) if oc else ""
+        self.query_one("#oc-permission", TextArea).text = json.dumps(oc.permission, indent=2) if oc and oc.permission else ""
+        self.query_one("#oc-key", Input).value = ""
+        self._render_providers()
+        self._render_oc_status()
+        self.fill_magic()
+        self._mark("opencode")
+
+    def _render_oc_status(self) -> None:
+        oc = self.oc
+        path = opencode.path_for(self.config)
+        if oc is None:
+            self.query_one("#oc-status", Static).update(
+                Text("No OpenCode config yet. ", style="yellow")
+                + Text(f"Create it from the committed example at {path.name}, then set the provider key and model.", style="dim")
+            )
+            self.query_one("#oc-file-hint", Static).update(f"{path}  ·  template: {opencode.EXAMPLE_PATH}")
+        else:
+            count, described, error = opencode.drift(self.config, oc.permission) if oc.permission else (0, [], "")
+            state = "no permission block" if not oc.permission else (f"{count} looser than the example" if count else "matches the example's verdicts")
+            self.query_one("#oc-status", Static).update(
+                Text(f"{path.name}  ", style="bold")
+                + Text(f"{oc.size_bytes()} bytes minified  ·  {len(oc.providers)} provider(s)  ·  permission {state}", style="dim")
+            )
+            self.query_one("#oc-file-hint", Static).update(
+                f"Saving writes {path.name} minified. Provider keys are hidden; edits to the key fields stage until Save."
+            )
+            self._show_drift(count, described, error)
+        self.query_one("#oc-create", Button).disabled = oc is not None
+
+    def _show_drift(self, count: int, described: list[str], error: str) -> None:
+        if error:
+            self.query_one("#oc-drift", Static).update(Text(error, style="yellow"))
+            return
+        if not count:
+            self.query_one("#oc-drift", Static).update(Text("No rule is looser than permissions.example.json.", style="green"))
+            return
+        text = Text(f"{count} rule(s) looser than the example:\n", style="yellow")
+        for line in described[:12]:
+            text.append(Text(f"  {line}\n", style="dim"))
+        if len(described) > 12:
+            text.append(f"  … {len(described) - 12} more")
+        self.query_one("#oc-drift", Static).update(text)
+
+    def _render_providers(self) -> None:
+        table = self._table("oc-providers", ["Provider", "Base URL", "Models", "API key"])
+        table.clear()
+        for provider in self.oc.providers if self.oc else []:
+            table.add_row(
+                provider.id,
+                provider.base_url or "(built-in)",
+                ", ".join(provider.models)[:50] or "(none)",
+                provider.key_label,
+                key=provider.id,
+            )
+
+    def _oc_draft(self) -> opencode.OpenCodeConfig:
+        """Apply the form to the working copy; raises OpenCodeError on a bad field."""
+        if self.oc is None:
+            raise opencode.OpenCodeError("create the config from the example first")
+        self.oc.set_model(self.query_one("#oc-model", Input).value)
+        self.oc.set_small_model(self.query_one("#oc-small", Input).value)
+        self.oc.set_plugins(_lines(self.query_one("#oc-plugins", TextArea).text))
+        self.oc.set_instructions(_lines(self.query_one("#oc-instructions", TextArea).text))
+        permission_text = self.query_one("#oc-permission", TextArea).text.strip()
+        if permission_text:
+            self.oc.set_permission(opencode.permission_from_text(permission_text))
+        elif "permission" in self.oc.raw:
+            del self.oc.raw["permission"]
+        return self.oc
+
+    def _create_opencode(self) -> None:
+        try:
+            text = opencode.create_from_example(self.config)
+        except opencode.OpenCodeError as exc:
             self.notify(str(exc), severity="error")
             return
-        self.current_file = entry
-        self.query_one("#file-title", Static).update(f"{entry.title}  ({entry.path})")
-        self.query_one("#file-editor", TextArea).text = text
-        self.query_one("#file-editor", TextArea).focus()
+        path = opencode.path_for(self.config)
+        self.review_lines(
+            "Create OpenCode config",
+            f"new file {path.name} from {opencode.EXAMPLE_PATH}",
+            unified(None, text, path.name),
+            "Create",
+            lambda: self._write_text(path, minify_json(text, path.name) + "\n"),
+        )
 
-    def _save_current_file(self) -> None:
-        if self.current_file is None:
-            self.notify("open a file first", severity="warning")
-            return
-        entry = self.current_file
+    def _save_opencode(self, with_secret: bool) -> None:
         try:
-            path = write_file(entry, self.query_one("#file-editor", TextArea).text, self.config)
-        except FileError as exc:
+            oc = self._oc_draft()
+            new_masked = oc.masked_pretty()
+            oc.minified()
+        except (opencode.OpenCodeError, SourceError) as exc:
             self.notify(str(exc), severity="error")
             return
-        self.notify(f"saved {path.name}")
-        self.refresh_files()
-        if entry.kind == "labels":
-            self.notify("saved the palette; use Repair live labels to update GitHub")
-
-    def _reload_current_file(self) -> None:
-        if self.current_file is None:
-            self.notify("open a file first", severity="warning")
+        magic_text = self.query_one("#mc-text", TextArea).text
+        magic_changed = magic_text.strip() != self._mc_text.strip()
+        if magic_changed:
+            try:
+                opencode.validate_magic(magic_text)
+            except opencode.OpenCodeError as exc:
+                self.notify(f"Magic Context: {exc}", severity="error")
+                return
+        lines = unified(self._oc_masked, new_masked, opencode.path_for(self.config).name)
+        if magic_changed:
+            lines += [""] + unified(self._mc_text or None, magic_text, opencode.magic_path(self.config).name)
+        if not lines and not with_secret:
+            self.notify("nothing changed")
             return
-        self._load_file(self.current_file.path)
+        secret_size = len(oc.minified().encode("utf-8")) + 1
+        secret_lines = []
+        if with_secret:
+            secret_lines.append(
+                f"secret {'update' if OPENCODE_SECRET in self.live.secrets else 'create'}: {OPENCODE_SECRET}  (set from {oc.path.name}, {secret_size} bytes)"
+            )
+            if magic_text.strip():
+                secret_lines.append(
+                    f"secret {'update' if MAGIC_SECRET in self.live.secrets else 'create'}: {MAGIC_SECRET}  (set from {opencode.magic_path(self.config).name}, {len(magic_text.strip().encode('utf-8')) + 1} bytes)"
+                )
+        plan_changes = []
+        if with_secret:
+            payload = oc.minified() + "\n"
+            plan_changes.append(
+                Change(
+                    "secret",
+                    "update" if OPENCODE_SECRET in self.live.secrets else "create",
+                    OPENCODE_SECRET,
+                    old="set" if OPENCODE_SECRET in self.live.secrets else None,
+                    new=f"set from {oc.path.name}",
+                    run=lambda: self.gh.secret_set(OPENCODE_SECRET, payload),
+                )
+            )
+            if magic_text.strip():
+                plan_changes.append(
+                    Change(
+                        "secret",
+                        "update" if MAGIC_SECRET in self.live.secrets else "create",
+                        MAGIC_SECRET,
+                        old="set" if MAGIC_SECRET in self.live.secrets else None,
+                        new=f"set from {opencode.magic_path(self.config).name}",
+                        run=lambda: self.gh.secret_set(MAGIC_SECRET, magic_text.strip() + "\n"),
+                    )
+                )
+        self.review_lines(
+            "Save OpenCode config",
+            f"writes {oc.path.name}" + (" and seals the secrets" if with_secret else ""),
+            lines + secret_lines,
+            "Save",
+            lambda: self._write_opencode(oc, magic_text if magic_changed else None, plan_changes),
+        )
 
-    def _repair_labels(self) -> None:
-        from .apply import apply_labels
-
+    def _write_opencode(self, oc, magic_text, plan_changes) -> None:
         try:
-            result = apply_labels(self.config, self.gh, repair=True)
-        except Exception as exc:  # noqa: BLE001 - never kill the TUI
-            self.notify(f"label repair failed: {exc}", severity="error")
+            oc.save()
+            if magic_text is not None:
+                opencode.save_magic(self.config, magic_text)
+        except (opencode.OpenCodeError, OSError) as exc:
+            self.notify(str(exc), severity="error")
             return
-        self._log_result(result)
-        self.notify("label repair finished")
+        if plan_changes:
+            self.execute(Plan(title="Seal secrets", changes=plan_changes))
+        else:
+            self.notify("saved")
+            self.action_refresh(silent=True)
+
+    def fill_magic(self) -> None:
+        path = opencode.magic_path(self.config)
+        listed = opencode.magic_plugin_listed(self.oc)
+        if path.exists():
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                text = ""
+            state = "configured"
+        else:
+            text = ""
+            state = "not created" + ("; the plugin is listed and needs it" if listed else "")
+        self._mc_text = text
+        self.query_one("#mc-text", TextArea).text = text
+        self.query_one("#mc-status", Static).update(
+            f"{path.name}  ·  {state}  ·  {opencode.MAGIC_EXAMPLE_PATH} is the template"
+        )
+        self.query_one("#mc-create", Button).disabled = path.exists()
+
+    def _create_magic(self) -> None:
+        try:
+            text = opencode.magic_create_from_example(self.config)
+        except opencode.OpenCodeError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        path = opencode.magic_path(self.config)
+
+        def write() -> None:
+            try:
+                opencode.save_magic(self.config, text)
+            except opencode.OpenCodeError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self.fill_magic()
+            self._mark("opencode")
+            self.notify(f"created {path.name}")
+
+        self.review_lines("Create Magic Context config", f"new file {path.name}", unified(None, text, path.name), "Create", write)
+
+    def _set_provider_key(self) -> None:
+        if self.oc is None:
+            return
+        pid = self._selected("oc-providers")
+        key = self.query_one("#oc-key", Input).value.strip()
+        if not pid or not key:
+            self.notify("select a provider and type a key", severity="warning")
+            return
+        self.oc.set_api_key(pid, key)
+        self.query_one("#oc-key", Input).value = ""
+        self._render_providers()
+        self.notify(f"key staged for {pid}; Save writes it")
+
+    def _add_provider(self) -> None:
+        if self.oc is None:
+            self.notify("create the config first", severity="warning")
+            return
+
+        def done(result) -> None:
+            if result is None:
+                return
+            try:
+                self.oc.add_provider(*result)
+            except opencode.OpenCodeError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._render_providers()
+            self.notify(f"provider {result[0]} staged; Save writes it")
+
+        self.push_screen(ProviderScreen(), done)
+
+    def _permission_action(self, what: str) -> None:
+        try:
+            text = self.query_one("#oc-permission", TextArea).text.strip()
+            current = opencode.permission_from_text(text) if text else {}
+            if what == "example":
+                block = opencode.example_permission(self.config)
+            elif what == "merge":
+                block = opencode.merged_permission(self.config, current)
+                missing = len(opencode.missing_rules(self.config, current))
+                self.notify(f"added {missing} example rule(s)")
+            else:
+                count, described, error = opencode.drift(self.config, current)
+                self._show_drift(count, described, error)
+                return
+            self.query_one("#oc-permission", TextArea).text = json.dumps(block, indent=2)
+            count, described, error = opencode.drift(self.config, block)
+            self._show_drift(count, described, error)
+        except (opencode.OpenCodeError, ValueError) as exc:
+            self.notify(str(exc), severity="error")
 
     # OpenShare -------------------------------------------------------------
-    def refresh_openshare(self) -> None:
+    def fill_openshare(self) -> None:
         try:
-            settings = load_settings(self.config)
-        except OpenShareError as exc:
-            self.openshare = None
+            self.os = openshare.load_settings(self.config)
+            self._os_masked = openshare.masked_pretty(self.os) if self.os.exists else ""
+        except openshare.OpenShareError as exc:
+            self.os = None
             self.query_one("#os-status", Static).update(f"OpenShare config error: {exc}")
             return
-        self.openshare = settings
-        self.query_one("#os-worker", Input).value = settings.worker_url
-        self.query_one("#os-login", Input).value = settings.auth_login
+        s = self.os
+        self.query_one("#os-worker", Input).value = s.worker_url
+        self.query_one("#os-login", Input).value = s.auth_login
         token = self.query_one("#os-token", Input)
         token.value = ""
-        token.placeholder = (
-            "set (leave blank to keep)" if settings.token and settings.token != "osk_scoped_token_here" else "required"
-        )
+        token.placeholder = "set (leave blank to keep)" if s.token_is_real else "required"
         password = self.query_one("#os-password", Input)
         password.value = ""
-        password.placeholder = (
-            "set (leave blank to keep)"
-            if settings.auth_password and settings.auth_password != "choose-a-viewer-password"
-            else "required"
+        password.placeholder = "set (leave blank to keep)" if s.password_is_real else "required"
+        self.query_one("#os-ttl", Input).value = str(s.ttl_hours)
+        self.query_one("#os-mode", Select).value = s.share_mode if s.share_mode in {"all", "manual"} else "all"
+        self.query_one("#os-model-label", Input).value = s.model_label
+        self.query_one("#os-announce", Switch).value = s.announce_stderr
+        self.query_one("#os-meta-repo", Input).value = s.meta.get("repo", "")
+        self.query_one("#os-meta-run", Input).value = s.meta.get("run", "")
+        self.query_one("#os-meta-lane", Input).value = s.meta.get("lane", "")
+        bundle = self.live.variables.get("OPENSHARE_BUNDLE_URL", "")
+        mode = "master" if not bundle or bundle == openshare.BUNDLE_MASTER else "dev" if bundle == openshare.BUNDLE_DEV else "custom"
+        self.query_one("#os-bundle", Select).value = mode
+        self.query_one("#os-bundle-custom", Input).value = bundle if mode == "custom" else ""
+        self._render_os_status()
+        self._mark("openshare")
+
+    def _render_os_status(self) -> None:
+        s = self.os
+        path = self.config.resolve_path(self.config.paths.openshare)
+        secret_state = "set" if OPENSHARE_SECRET in self.live.secrets else "not set"
+        source = "live file" if s and s.exists else "committed example (not saved yet)"
+        health = self.live.report.find("OpenShare") if self.live.report else None
+        self.query_one("#os-status", Static).update(
+            Text(f"{path.name}  ", style="bold")
+            + Text(f"{source}  ·  secret {secret_state}  ·  bundle {openshare.describe_bundle(self.live.variables.get('OPENSHARE_BUNDLE_URL') or None)}", style="dim")
         )
-        self.query_one("#os-ttl", Input).value = str(settings.ttl_hours)
-        self.query_one("#os-mode", Input).value = settings.share_mode
-        self.query_one("#os-model-label", Input).value = settings.model_label
-        self.query_one("#os-announce", Switch).value = settings.announce_stderr
-        self.query_one("#os-meta-repo", Input).value = settings.meta.get("repo", "")
-        self.query_one("#os-meta-run", Input).value = settings.meta.get("run", "")
-        self.query_one("#os-meta-lane", Input).value = settings.meta.get("lane", "")
-        bundle = self.variable_values.get("OPENSHARE_BUNDLE_URL", "")
-        self.query_one("#os-bundle", Input).value = bundle
-        secret_state = "set" if "OPENSHARE_CONFIG_JSON" in self.secret_names else "missing"
-        status = (
-            f"Config file: {self.config.resolve_path(self.config.paths.openshare)}\n"
-            f"Source: {'live file' if settings.exists else 'committed example (not saved yet)'}\n"
-            f"Secret: {secret_state}    Bundle: {describe_bundle(bundle or None)}"
-        )
-        self.query_one("#os-status", Static).update(status)
-        self.query_one("#os-help", Static).update(
-            "OpenShare streams every session to a worker. The scoped token (osk_) reaches only "
-            "its own shares; the viewer login and password gate every page. The committed "
-            ".github/plugins/openshare.ci.EXAMPLE.json is the template; the filled config is "
-            "gitignored and sealed into OPENSHARE_CONFIG_JSON. Bundle: blank uses the released "
-            "master line; the official dev URL tracks the dev branch. Passive archives and "
-            "snapshots are controlled by OPENSHARE_PASSIVE and OPENSHARE_SNAPSHOT in Variables."
+        self.query_one("#os-health", Static).update(
+            Text(health.detail, style="green" if health and health.status == "ok" else "yellow") if health else ""
         )
 
-    def _openshare_settings(self) -> OpenShareSettings:
-        current = self.openshare or OpenShareSettings()
+    def _collect_openshare(self) -> openshare.OpenShareSettings:
+        s = self.os or openshare.OpenShareSettings()
         try:
             ttl = int(self.query_one("#os-ttl", Input).value or "2160")
         except ValueError as exc:
-            raise OpenShareError("ttlHours must be an integer") from exc
-        token = self.query_one("#os-token", Input).value.strip() or current.token
-        password = self.query_one("#os-password", Input).value.strip() or current.auth_password
-        return OpenShareSettings(
+            raise openshare.OpenShareError("ttlHours must be an integer") from exc
+        return openshare.OpenShareSettings(
             worker_url=self.query_one("#os-worker", Input).value.strip(),
-            token=token,
-            auth_login=self.query_one("#os-login", Input).value.strip() or current.auth_login,
-            auth_password=password,
+            token=self.query_one("#os-token", Input).value.strip() or s.token,
+            auth_login=self.query_one("#os-login", Input).value.strip() or s.auth_login,
+            auth_password=self.query_one("#os-password", Input).value.strip() or s.auth_password,
             ttl_hours=ttl,
-            share_mode=self.query_one("#os-mode", Input).value.strip() or "all",
+            share_mode=str(self.query_one("#os-mode", Select).value),
             model_label=self.query_one("#os-model-label", Input).value.strip() or "$Provider/$Model",
             announce_stderr=self.query_one("#os-announce", Switch).value,
             meta={
+                **{k: v for k, v in s.meta.items() if k not in openshare.META_KEYS},
                 "repo": self.query_one("#os-meta-repo", Input).value.strip(),
                 "run": self.query_one("#os-meta-run", Input).value.strip(),
                 "lane": self.query_one("#os-meta-lane", Input).value.strip(),
             },
-            raw=current.raw,
-            exists=current.exists,
+            servers=s.servers,
+            original_url=s.original_url,
+            raw=s.raw,
+            exists=s.exists,
         )
 
     def _save_openshare(self, with_secret: bool) -> None:
         try:
-            settings = self._openshare_settings()
-            path, minified = save_settings(self.config, settings)
-        except (OpenShareError, ValueError) as exc:
+            settings = self._collect_openshare()
+            openshare.validate_settings(settings)
+            new_masked = openshare.masked_pretty(settings)
+        except openshare.OpenShareError as exc:
             self.notify(str(exc), severity="error")
             return
-        self.notify(f"saved {path.name}")
-        self.refresh_openshare()
-        if not with_secret:
-            return
-        if not self.gh.dry_run:
-            self.push_screen(
-                Confirm(
-                    f"Set OPENSHARE_CONFIG_JSON on {self.config.repo} from the saved config?",
-                    "Set secret",
-                ),
-                lambda ok: self._set_openshare_secret(minified) if ok else None,
-            )
-            return
-        self._set_openshare_secret(minified)
-
-    def _set_openshare_secret(self, minified: str) -> None:
-        try:
-            action = set_secret(self.gh, minified)
-        except GhError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        self._log_result(ApplyResult(actions=[action]))
-        self.notify("OPENSHARE_CONFIG_JSON set")
-        self.refresh_secrets()
-
-    def _starter_openshare(self) -> None:
         path = self.config.resolve_path(self.config.paths.openshare)
-        if path.exists():
-            self.push_screen(
-                Confirm(f"Overwrite {path.name} with the example?", "Overwrite"),
-                lambda ok: self._write_starter() if ok else None,
+        lines = unified(self._os_masked or None, new_masked, path.name)
+        changes: list[Change] = []
+        if with_secret:
+            payload = openshare.minified(settings)
+            size = len(payload.encode("utf-8"))
+            changes.append(
+                Change(
+                    "secret",
+                    "update" if OPENSHARE_SECRET in self.live.secrets else "create",
+                    OPENSHARE_SECRET,
+                    old="set" if OPENSHARE_SECRET in self.live.secrets else None,
+                    new=f"set from {path.name} ({size} bytes)",
+                    run=lambda: self.gh.secret_set(OPENSHARE_SECRET, payload),
+                )
             )
-            return
-        self._write_starter()
-
-    def _write_starter(self) -> None:
-        try:
-            path = write_starter(self.config)
-        except OpenShareError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        self.notify(f"wrote starter config {path.name}")
-        self.refresh_openshare()
-
-    def _apply_bundle(self) -> None:
-        value = self.query_one("#os-bundle", Input).value.strip()
-        mode = (
-            "master"
-            if not value or value == BUNDLE_MASTER
-            else "dev"
-            if value == BUNDLE_DEV
-            else "custom"
+            lines += [""] + changes[0].lines()
+        self.review_lines(
+            "Save OpenShare config",
+            f"writes {path.name}" + (" and seals the secret" if with_secret else ""),
+            lines,
+            "Save",
+            lambda: self._write_openshare(settings, changes),
         )
 
-        def run(ok: bool | None = None) -> None:
-            if ok is False:
-                return
-            try:
-                action = bundle_target(self.gh, mode, value)
-            except (OpenShareError, GhError) as exc:
-                self.notify(str(exc), severity="error")
-                return
-            if action is not None:
-                self._log_result(ApplyResult(actions=[action]))
-            self.refresh_variables()
-            self.refresh_openshare()
-            self.notify("bundle target updated" if action else "bundle target already at the released default")
-
-        if self.gh.dry_run:
-            run(True)
-        else:
-            self.push_screen(Confirm(f"Apply the OpenShare bundle target to {self.config.repo}?"), run)
-
-    def _fix_doctor(self) -> None:
-        if self.report is None:
-            self.notify("run the doctor first", severity="warning")
-            return
-        key = self._selected_key("doctor-table")
-        if not key:
-            self.notify("select a doctor row", severity="warning")
-            return
+    def _write_openshare(self, settings, changes) -> None:
         try:
-            index = int(key.split(":", 1)[0])
-            check = self.report.checks[index]
-        except (ValueError, IndexError):
-            self.notify("select a doctor row", severity="warning")
+            openshare.save_settings(self.config, settings)
+        except openshare.OpenShareError as exc:
+            self.notify(str(exc), severity="error")
             return
-        if not check.action:
-            self.notify(f"{check.name}: no automated fix", severity="warning")
-            return
-
-        def run(ok: bool | None = None) -> None:
-            if ok is False:
-                return
-            self._run_doctor_fix(check.action)
-
-        if self.gh.dry_run:
-            run(True)
+        if changes:
+            self.execute(Plan(title="Seal OpenShare secret", changes=changes), self.fill_openshare)
         else:
-            self.push_screen(Confirm(f"Apply the {check.action} fix for {check.name}?"), run)
+            self.notify("saved")
+            self.fill_openshare()
+            self.action_refresh(silent=True)
 
-    def _run_doctor_fix(self, action: str) -> None:
-        from .apply import apply_labels, apply_policy, apply_ruleset
-
+    def _starter_openshare(self) -> None:
         try:
-            if action == "policy":
-                result = apply_policy(self.config, self.gh)
-            elif action == "ruleset":
-                result = apply_ruleset(self.config, self.gh)
-            elif action == "labels":
-                result = apply_labels(self.config, self.gh, repair=True)
+            text = openshare.starter_text(self.config)
+        except openshare.OpenShareError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        path = self.config.resolve_path(self.config.paths.openshare)
+        self.review_lines(
+            "Create OpenShare config",
+            f"new file {path.name} from {openshare.EXAMPLE_PATH}",
+            unified(None, text, path.name),
+            "Create",
+            self._write_starter_openshare,
+        )
+
+    def _write_starter_openshare(self) -> None:
+        try:
+            openshare.write_starter(self.config)
+        except openshare.OpenShareError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.fill_openshare()
+        self.notify("starter written; fill in the worker, token and viewer credentials")
+
+    def _test_worker(self) -> None:
+        url = self.query_one("#os-worker", Input).value.strip()
+        self.query_one("#os-health", Static).update("checking…")
+        self.check_worker(url)
+
+    @work(thread=True, exclusive=True, group="health")
+    def check_worker(self, url: str) -> None:
+        ok, detail, _ = openshare.worker_health(url)
+        self.call_from_thread(self._show_health, ok, detail)
+
+    def _show_health(self, ok: bool, detail: str) -> None:
+        self.query_one("#os-health", Static).update(Text(detail, style="green" if ok else "red"))
+
+    def _mint_token(self) -> None:
+        url = self.query_one("#os-worker", Input).value.strip()
+        self.push_screen(
+            PromptScreen(
+                "Mint a scoped token",
+                "Paste your full OpenShare user token. It is sent once to the worker and never stored; "
+                "the scoped token it returns lands in the hidden token field.",
+                password=True,
+            ),
+            lambda full: self._do_mint(url, full) if full else None,
+        )
+
+    def _do_mint(self, url: str, full: str) -> None:
+        try:
+            token = openshare.mint_scoped_token(url, full, "control-center")
+        except openshare.OpenShareError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        token_input = self.query_one("#os-token", Input)
+        token_input.value = token
+        token_input.placeholder = "set (leave blank to keep)"
+        self.notify("scoped token minted and staged; Save writes it")
+
+    def _disable_openshare(self) -> None:
+        self.review(plan_secret_delete(self.gh, OPENSHARE_SECRET))
+
+    def _apply_bundle(self) -> None:
+        mode = str(self.query_one("#os-bundle", Select).value)
+        custom = self.query_one("#os-bundle-custom", Input).value.strip()
+        if mode == "master":
+            url = None
+        elif mode == "dev":
+            url = openshare.BUNDLE_DEV
+        else:
+            url = custom
+            if not re.match(r"^https?://", url):
+                self.notify("the custom bundle URL must be an http(s) URL", severity="error")
+                return
+        old = self.live.variables.get("OPENSHARE_BUNDLE_URL")
+        if url == old or (url is None and old is None):
+            self.notify("bundle target unchanged")
+            return
+        if url is None:
+            change = Change("variable", "delete", "OPENSHARE_BUNDLE_URL", old=old, run=lambda: self.gh.variable_delete("OPENSHARE_BUNDLE_URL"))
+        else:
+            change = Change("variable", "update" if old else "create", "OPENSHARE_BUNDLE_URL", old=old, new=url, run=lambda: self.gh.variable_set("OPENSHARE_BUNDLE_URL", url))
+        self.review(single(change, "OpenShare bundle target"))
+
+    # Repo ------------------------------------------------------------------
+    def render_repo_cards(self) -> None:
+        report = self.live.report
+        for widget_id, name in (("repo-labels", "Label palette"), ("repo-policy", "Actions policy"), ("repo-ruleset", "Ruleset")):
+            check = report.find(name) if report else None
+            if check is None:
+                text = Text("unknown", style="dim")
             else:
-                self.notify(f"unknown fix {action}", severity="warning")
-                return
-        except Exception as exc:  # noqa: BLE001 - never kill the TUI
-            self.notify(f"{action} fix failed: {exc}", severity="error")
+                style = {"ok": "green", "warn": "yellow", "fail": "red"}[check.status]
+                text = Text(f"{check.status}: ", style=style) + Text(check.detail, style="dim")
+            self.query_one(f"#{widget_id}", Static).update(text)
+    def _run_repo(self, what: str) -> None:
+        if what == "labels":
+            self.review(plan_labels(self.config, self.gh))
+        elif what == "policy":
+            self.review(plan_policy(self.config, self.gh))
+        elif what == "ruleset":
+            self.review(plan_ruleset(self.config, self.gh))
+        elif what == "bootstrap":
+            self.review(plan_bootstrap(self.gh))
+
+    def load_repo_file(self) -> None:
+        path = str(self.query_one("#repo-file", Select).value)
+        entry = next((e for e in self.file_entries if e.path == path), None)
+        if entry is None:
             return
-        self._log_result(result)
-        self.action_doctor()
-
-    # Events ---------------------------------------------------------------
-    def _selected_key(self, table_id: str) -> str:
-        table = self.query_one(f"#{table_id}", DataTable)
-        if table.cursor_coordinate is None:
-            return ""
+        self.current_file = entry
         try:
-            key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
-        except Exception:  # noqa: BLE001 - an empty table has no key
-            return ""
-        return str(key.value or "")
+            self.query_one("#repo-file-editor", TextArea).text = read_file(entry, self.config)
+        except FileError as exc:
+            self.notify(str(exc), severity="error")
+        self.query_one("#repo-file-error", Static).update(f"{entry.path}  ·  {entry.description}")
 
+    def _save_repo_file(self) -> None:
+        entry = self.current_file
+        if entry is None:
+            return
+        text = self.query_one("#repo-file-editor", TextArea).text
+        try:
+            old = read_file(entry, self.config)
+            validate_file(entry, text, self.config)
+        except FileError as exc:
+            self.query_one("#repo-file-error", Static).update(Text(str(exc), style="red"))
+            return
+        if text == old:
+            self.notify("nothing changed")
+            return
+        self.review_lines(
+            f"Save {entry.path}",
+            "writes this checkout; commit and push to deploy" + ("  ·  then Seed / repair labels to update GitHub" if entry.kind == "labels" else ""),
+            unified(old, text, entry.path),
+            "Save",
+            lambda: self._write_repo_file(entry, text),
+        )
+
+    def _write_repo_file(self, entry: EditableFile, text: str) -> None:
+        try:
+            write_file(entry, text, self.config)
+        except FileError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.notify(f"saved {entry.path}")
+        self.action_refresh(silent=True)
+
+    # Settings --------------------------------------------------------------
+    def fill_settings(self) -> None:
+        c = self.config
+        self.query_one("#cfg-repo", Input).value = c.repo
+        self.query_one("#cfg-dry", Switch).value = c.dry_run
+        self.query_one("#cfg-reset", Switch).value = c.reset_secrets
+        self.query_one(
+            "#cfg-profile",
+            Static,
+        ).update(
+            f"checkout: {c.origin_repo or 'unknown'}"
+            + (f"  ·  profile {c.profile} loaded" if c.profile else "")
+            + ("" if c.origin_repo and c.repo.lower() == c.origin_repo.lower() else "  ·  this repository needs a profile")
+        )
+        for key, attr in (
+            ("custom", "custom_providers"),
+            ("magic", "magic_context"),
+            ("openshare", "openshare"),
+            ("token", "bot_token"),
+            ("bot_private", "bot_private_key"),
+            ("artifact_pub", "artifact_pubkey"),
+            ("state_key", "state_key"),
+        ):
+            self.query_one(f"#cfg-{key}", Input).value = getattr(c.paths, attr)
+        self.query_one("#cfg-policy-name", Input).value = c.policy.name
+        self.query_one("#cfg-policy-workflows", Input).value = ", ".join(c.policy.workflows)
+        self.query_one("#cfg-policy-events", Input).value = ", ".join(c.policy.allowed_events)
+        self.query_one("#cfg-policy-enforcement", Input).value = c.policy.enforcement
+        self.query_one("#cfg-ruleset-name", Input).value = c.ruleset.name
+        self.query_one("#cfg-ruleset-branches", Input).value = ", ".join(c.ruleset.branches)
+        self.query_one("#cfg-ruleset-checks", Input).value = ", ".join(c.ruleset.required_status_checks)
+        self.query_one("#cfg-ruleset-approvals", Input).value = str(c.ruleset.required_approvals)
+        self.query_one("#cfg-ruleset-bypass", Input).value = str(c.ruleset.bypass_role)
+        self.query_one("#cfg-ruleset-integration", Input).value = str(c.ruleset.required_status_integration_id)
+        self.query_one("#cfg-ruleset-enforcement", Input).value = c.ruleset.enforcement
+        self.query_one("#cfg-variable-overrides", TextArea).text = "\n".join(
+            f"{name}={value}" for name, value in c.variables.items()
+        )
+        self._mark("settings")
+
+    def _settings_from_form(self) -> Config:
+        q = lambda widget_id: self.query_one(f"#{widget_id}", Input).value  # noqa: E731
+        new = self.config.copy()
+        repo = q("cfg-repo").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo.split("/"):
+            raise ValueError("repository must be owner/name")
+        if not q("cfg-custom").strip():
+            raise ValueError("the OpenCode config path cannot be empty")
+        if not q("cfg-policy-name").strip() or not q("cfg-ruleset-name").strip():
+            raise ValueError("policy and ruleset names cannot be empty")
+        if q("cfg-policy-enforcement") not in ENFORCEMENT or q("cfg-ruleset-enforcement") not in ENFORCEMENT:
+            raise ValueError("enforcement must be active, disabled or evaluate")
+        try:
+            approvals = int(q("cfg-ruleset-approvals") or "0")
+            bypass = int(q("cfg-ruleset-bypass") or "5")
+            integration = int(q("cfg-ruleset-integration") or "0")
+        except ValueError as exc:
+            raise ValueError("approvals, bypass role and integration id must be integers") from exc
+        if min(approvals, bypass, integration) < 0:
+            raise ValueError("approvals, bypass role and integration id cannot be negative")
+        workflows = _split_list(q("cfg-policy-workflows"))
+        events = _split_list(q("cfg-policy-events"))
+        branches = _split_list(q("cfg-ruleset-branches"))
+        checks = _split_list(q("cfg-ruleset-checks"))
+        if not workflows or not events or not branches or not checks:
+            raise ValueError("policy and ruleset lists cannot be empty")
+        if any(not item.endswith((".yml", ".yaml")) for item in workflows):
+            raise ValueError("policy workflows must be .yml or .yaml paths")
+        overrides: dict[str, str] = {}
+        for line in self.query_one("#cfg-variable-overrides", TextArea).text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                raise ValueError(f"variable override must be NAME=value: {line}")
+            name, value = line.split("=", 1)
+            name = name.strip()
+            entry = catalog.BY_NAME.get(name)
+            if entry is not None:
+                if entry.kind != "variable":
+                    raise ValueError(f"{name} is a secret and is not stored in the config")
+                validate(entry, value.strip(), repo_root=self.config.repo_root)
+            overrides[name] = value.strip()
+        new.repo = repo
+        new.dry_run = self.query_one("#cfg-dry", Switch).value
+        new.reset_secrets = self.query_one("#cfg-reset", Switch).value
+        new.paths.custom_providers = q("cfg-custom").strip()
+        new.paths.magic_context = q("cfg-magic").strip()
+        new.paths.openshare = q("cfg-openshare").strip()
+        new.paths.bot_token = q("cfg-token").strip()
+        new.paths.bot_private_key = q("cfg-bot_private").strip()
+        new.paths.artifact_pubkey = q("cfg-artifact_pub").strip()
+        new.paths.state_key = q("cfg-state_key").strip()
+        new.policy.name = q("cfg-policy-name").strip()
+        new.policy.workflows = workflows
+        new.policy.allowed_events = events
+        new.policy.enforcement = q("cfg-policy-enforcement")
+        new.ruleset.name = q("cfg-ruleset-name").strip()
+        new.ruleset.branches = branches
+        new.ruleset.required_status_checks = checks
+        new.ruleset.required_approvals = approvals
+        new.ruleset.bypass_role = bypass
+        new.ruleset.required_status_integration_id = integration
+        new.ruleset.enforcement = q("cfg-ruleset-enforcement")
+        new.variables = overrides
+        new.values = {}
+        return new
+
+    def _save_settings(self) -> None:
+        try:
+            new = self._settings_from_form()
+            path, text = render_saved(new)
+        except (ValueError, SourceError, ConfigError, OSError) as exc:
+            self.notify(str(exc), severity="error")
+            return
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+        if old == text:
+            self.notify("nothing changed")
+            return
+        self.review_lines(
+            "Save control-center settings",
+            f"writes {path.name}",
+            unified(old, text, path.name),
+            "Save",
+            lambda: self._write_settings(new, path, text),
+        )
+
+    def _write_settings(self, new: Config, path, text: str) -> None:
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            self.notify(f"cannot save config: {exc}", severity="error")
+            return
+        new.config_path = path
+        self.config = new
+        self.gh.repo = new.repo
+        self.gh.dry_run = new.dry_run
+        self.notify(f"settings saved to {path.name}")
+        self.action_refresh(silent=True)
+        self.fill_settings()
+
+    def _reload_settings(self) -> None:
+        if self._dirty("settings"):
+            self.push_screen(
+                Confirm("Reload discards unsaved Settings edits. Continue?", "Reload"),
+                lambda ok: self._do_reload() if ok else None,
+            )
+            return
+        self._do_reload()
+
+    def _do_reload(self) -> None:
+        try:
+            self.config = load_config(self.config.repo_root, self.config.config_path)
+        except ConfigError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self.gh.repo = self.config.repo
+        self.gh.dry_run = self.config.dry_run
+        self.file_entries = editable_files(self.config)
+        self.action_refresh(silent=True)
+        self.notify("config reloaded")
+
+    def _save_profile(self) -> None:
+        try:
+            new = self._settings_from_form()
+            path, text = render_profile(new)
+        except (ValueError, SourceError, ConfigError, OSError) as exc:
+            self.notify(str(exc), severity="error")
+            return
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+        self.review_lines(
+            f"Save profile for {new.repo}",
+            f"writes [profiles.\"{new.repo}\"] into {path.name}",
+            unified(old, text, path.name),
+            "Save",
+            lambda: self._write_profile(new, path, text),
+        )
+
+    def _write_profile(self, new: Config, path, text: str) -> None:
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            self.notify(f"cannot save profile: {exc}", severity="error")
+            return
+        new.config_path = path
+        self.config = new
+        self.notify(f"profile saved for {new.repo}")
+        self.fill_settings()
+
+    def _generate_state_key(self) -> None:
+        self.prompt_values["SESSION_STATE_KEY"] = secrets.token_hex(64)
+        self.notify("a new state key is staged; the diff asks before it replaces the live one")
+        self.review(plan_secrets(self.config, self.gh, only={"SESSION_STATE_KEY"}, prompt_values=self.prompt_values))
+
+    # Generic review --------------------------------------------------------
+    def review_lines(self, title: str, summary: str, lines: list[str], label: str, write: Callable[[], None]) -> None:
+        self.push_screen(DiffScreen(title, summary, lines, label), lambda ok: write() if ok else None)
+
+    def _write_text(self, path, text: str) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            self.notify(f"cannot write {path.name}: {exc}", severity="error")
+            return
+        self.notify(f"created {path.name}")
+        self.action_refresh(silent=True)
+
+    # Events ----------------------------------------------------------------
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        name = str(event.row_key.value or "")
         if event.data_table.id == "secrets-table":
-            self._prompt_secret(str(event.row_key.value or ""))
+            self._show_secret_detail(name)
+            self._set_secret_from_source(name)
         elif event.data_table.id == "variables-table":
-            self._edit_variable(str(event.row_key.value or ""))
-        elif event.data_table.id == "files-table":
-            self._load_file(str(event.row_key.value or ""))
+            self._show_variable_detail(name)
+            self._edit_variable(name)
+        elif event.data_table.id == "doctor-table":
+            check = self._doctor_check(name)
+            if check is None:
+                return
+            if check.action:
+                self._fix_selected()
+            else:
+                self.action_tab(check.screen)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        name = str(event.row_key.value or "")
+        if event.data_table.id == "secrets-table":
+            self._show_secret_detail(name)
+        elif event.data_table.id == "variables-table":
+            self._show_variable_detail(name)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
-        if button == "secret-source":
-            self._set_secret(self._selected_key("secrets-table"))
-        elif button == "secret-prompt":
-            self._prompt_secret(self._selected_key("secrets-table"))
-        elif button == "variable-edit":
-            self._edit_variable(self._selected_key("variables-table"))
-        elif button == "variable-reset":
-            self._reset_variable(self._selected_key("variables-table"))
-        elif button == "doctor-run" or button == "secret-doctor":
-            self.action_doctor()
+        if button == "doctor-run":
+            self.action_refresh()
+        elif button == "preview-all":
+            self.action_apply_all()
         elif button == "doctor-fix":
-            self._fix_doctor()
+            self._fix_selected()
+        elif button == "doctor-show-ok":
+            self._toggle_passing()
+        elif button == "secret-source":
+            self._set_secret_from_source(self._selected("secrets-table"))
+        elif button == "secret-prompt":
+            self._prompt_secret(self._selected("secrets-table"))
+        elif button == "secret-delete":
+            self._delete_secret(self._selected("secrets-table"))
+        elif button == "variable-edit":
+            self._edit_variable(self._selected("variables-table"))
+        elif button == "variable-reset":
+            self._reset_variable(self._selected("variables-table"))
+        elif button == "variable-delete":
+            self._delete_variable(self._selected("variables-table"))
+        elif button == "oc-create":
+            self._create_opencode()
+        elif button == "oc-save":
+            self._save_opencode(False)
+        elif button == "oc-save-secret":
+            self._save_opencode(True)
+        elif button == "oc-reload":
+            self.fill_opencode()
+        elif button == "oc-key-set":
+            self._set_provider_key()
+        elif button == "oc-provider-add":
+            self._add_provider()
+        elif button == "oc-perm-example":
+            self._permission_action("example")
+        elif button == "oc-perm-merge":
+            self._permission_action("merge")
+        elif button == "oc-perm-check":
+            self._permission_action("check")
+        elif button == "mc-create":
+            self._create_magic()
+        elif button == "os-starter":
+            self._starter_openshare()
+        elif button == "os-save":
+            self._save_openshare(False)
+        elif button == "os-save-secret":
+            self._save_openshare(True)
+        elif button == "os-refresh":
+            self.fill_openshare()
+        elif button == "os-test":
+            self._test_worker()
+        elif button == "os-mint":
+            self._mint_token()
+        elif button == "os-disable":
+            self._disable_openshare()
+        elif button == "os-bundle-apply":
+            self._apply_bundle()
         elif button == "run-labels":
             self._run_repo("labels")
         elif button == "run-policy":
@@ -974,259 +1809,24 @@ class ControlCenterApp(App[None]):
             self._run_repo("ruleset")
         elif button == "run-bootstrap":
             self._run_repo("bootstrap")
+        elif button == "file-save":
+            self._save_repo_file()
+        elif button == "file-reload":
+            self.load_repo_file()
         elif button == "save-settings":
             self._save_settings()
         elif button == "cfg-reload":
             self._reload_settings()
         elif button == "cfg-gen-state":
-            self.prompt_values["SESSION_STATE_KEY"] = secrets.token_hex(64)
-            self.notify("a new state key is staged; apply the secret deliberately")
-        elif button == "file-open":
-            self._load_file(self._selected_key("files-table"))
-        elif button == "file-save":
-            self._save_current_file()
-        elif button == "file-reload":
-            self._reload_current_file()
-        elif button == "file-repair-labels":
-            self._repair_labels()
-        elif button == "os-starter":
-            self._starter_openshare()
-        elif button == "os-save":
-            self._save_openshare(False)
-        elif button == "os-save-secret":
-            self._save_openshare(True)
-        elif button == "os-bundle-apply":
-            self._apply_bundle()
-        elif button == "os-refresh":
-            self.refresh_openshare()
-            self.notify("OpenShare config reloaded")
+            self._generate_state_key()
+        elif button == "cfg-profile-save":
+            self._save_profile()
 
-    def action_refresh(self) -> None:
-        self.refresh_all()
-        self.notify("refreshed")
-
-    def action_doctor(self) -> None:
-        self.run_doctor_worker()
-
-    def action_apply(self) -> None:
-        if self.gh.dry_run:
-            self._apply_now()
-            return
-        self.push_screen(
-            Confirm(
-                f"Write the setup to {self.config.repo}? Secrets, variables, labels, "
-                "the policy and the ruleset are applied. Existing live variables are preserved.",
-            ),
-            self._confirm_apply,
-        )
-
-    def _confirm_apply(self, ok: bool | None) -> None:
-        if ok:
-            self._apply_now()
-
-    def _apply_now(self) -> None:
-        try:
-            result = apply_all(self.config, self.gh, prompt_values=self.prompt_values)
-        except Exception as exc:  # noqa: BLE001 - never kill the TUI
-            self.notify(f"apply failed: {exc}", severity="error")
-            return
-        self._log_result(result)
-        self.refresh_all()
-
-    def _set_secret(self, name: str) -> None:
-        entry = catalog.BY_NAME.get(name)
-        if not entry or entry.kind != "secret":
-            return
-        if entry.source == "prompt":
-            self._prompt_secret(name)
-            return
-        existing = name in self.secret_names
-        try:
-            resolved = resolve(
-                entry,
-                self.config,
-                prompt_value=self.prompt_values.get(name),
-                gh=self.gh,
-                allow_generate=not existing,
-            )
-        except SourceError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        if not resolved.value:
-            if existing:
-                self.notify(
-                    f"{name} is already set; use Generate state key to rotate it",
-                    severity="warning",
-                )
-            else:
-                self.notify("empty source; nothing written", severity="warning")
-            return
-        try:
-            action = self.gh.secret_set(name, resolved.value)
-        except GhError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        action.detail = resolved.source
-        self._log_result(ApplyResult(actions=[action]))
-        self.refresh_secrets()
-
-    def _prompt_secret(self, name: str) -> None:
-        entry = catalog.BY_NAME.get(name)
-        if not entry or entry.kind != "secret":
-            return
-        hint = entry.description
-        if entry.source.startswith("file-"):
-            hint += "\nThis sets the secret directly; Apply re-reads the file when it exists."
-
-        def done(value: str | None) -> None:
-            if value is None:
-                return
-            try:
-                validate(entry, value, repo_root=self.config.repo_root)
-            except SourceError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self.prompt_values[name] = value
-            try:
-                action = self.gh.secret_set(name, value)
-            except GhError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self._log_result(ApplyResult(actions=[action]))
-            self.notify(f"{name} staged" + (" (dry run)" if self.gh.dry_run else ""))
-            self.refresh_secrets()
-
-        if entry.validator in {"private-key", "public-key"}:
-            self.push_screen(MultilinePrompt(name, hint), done)
-        else:
-            self.push_screen(SecretPrompt(name, hint), done)
-
-    def _edit_variable(self, name: str) -> None:
-        entry = catalog.BY_NAME.get(name)
-        if not entry or entry.kind != "variable":
-            return
-
-        def done(value: str | None) -> None:
-            if value is None:
-                return
-            if not value.strip():
-                self._reset_variable(name)
-                return
-            try:
-                validate(entry, value, repo_root=self.config.repo_root)
-            except SourceError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            try:
-                action = self.gh.variable_set(name, value)
-            except GhError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self._log_result(ApplyResult(actions=[action]))
-            self.refresh_variables()
-
-        self.push_screen(VariableEdit(name, self.variable_values.get(name, entry.default)), done)
-
-    def _reset_variable(self, name: str) -> None:
-        entry = catalog.BY_NAME.get(name)
-        if not entry or entry.kind != "variable":
-            return
-        if entry.default:
-            try:
-                validate(entry, entry.default, repo_root=self.config.repo_root)
-                action = self.gh.variable_set(name, entry.default)
-            except (SourceError, GhError) as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self._log_result(ApplyResult(actions=[action]))
-            self.refresh_variables()
-            return
-        if name not in self.variable_values:
-            self.notify(f"{name} is already absent", severity="warning")
-            return
-
-        def done(ok: bool | None) -> None:
-            if not ok:
-                return
-            try:
-                action = self.gh.variable_delete(name)
-            except GhError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self._log_result(ApplyResult(actions=[action]))
-            self.refresh_variables()
-
-        if self.gh.dry_run:
-            done(True)
-        else:
-            self.push_screen(Confirm(f"Delete the variable {name}?", "Delete"), done)
-
-    def _run_repo(self, what: str) -> None:
-        if self.gh.dry_run:
-            self._run_repo_now(what)
-            return
-        labels = {
-            "labels": "Seed missing labels and repair drift",
-            "policy": "Replace the Actions policy",
-            "ruleset": "Update the branch ruleset",
-            "bootstrap": "Dispatch Agent Bootstrap",
-        }
-        self.push_screen(
-            Confirm(f"{labels.get(what, what)} on {self.config.repo}?"),
-            lambda ok: self._run_repo_now(what) if ok else None,
-        )
-
-    def _run_repo_now(self, what: str) -> None:
-        from .apply import apply_bootstrap, apply_labels, apply_policy, apply_ruleset
-
-        try:
-            if what == "labels":
-                result = apply_labels(self.config, self.gh, repair=True)
-            elif what == "policy":
-                result = apply_policy(self.config, self.gh)
-            elif what == "ruleset":
-                result = apply_ruleset(self.config, self.gh)
-            else:
-                result = apply_bootstrap(self.config, self.gh)
-        except Exception as exc:  # noqa: BLE001 - never kill the TUI
-            self.notify(f"{what} failed: {exc}", severity="error")
-            return
-        self._log_result(result)
-
-    def _log_result(self, result: ApplyResult) -> None:
-        log = self.query_one("#repo-log", RichLog)
-        mode = "DRY RUN" if self.gh.dry_run else "APPLIED"
-        log.write(f"[{mode}]")
-        for action in result.actions:
-            log.write(f"  {action.kind:8} {action.target} {action.detail} {action.error}")
-        for skipped in result.skipped:
-            log.write(f"  skip     {skipped}")
-        for error in result.errors:
-            log.write(f"  error    {error}")
-        if not result.actions and not result.errors:
-            log.write("  nothing to do")
-        self.notify(f"{mode}: {len(result.actions)} write(s), {len(result.errors)} error(s)")
-
-    @work(thread=True, exclusive=True)
-    def run_doctor_worker(self) -> None:
-        try:
-            report = run_doctor(self.config, self.gh)
-        except Exception as exc:  # noqa: BLE001 - never kill the TUI
-            self.call_from_thread(self.notify, f"doctor failed: {exc}", severity="error")
-            return
-        self.call_from_thread(self._show_doctor, report)
-
-    def _show_doctor(self, report: Report) -> None:
-        self.report = report
-        table = self._prepare("doctor-table", ["Check", "Status", "Detail", "Fix"])
-        table.clear()
-        for index, check in enumerate(report.checks):
-            table.add_row(
-                check.name, check.status, check.detail, check.fix, key=f"{index}:{check.name}"
-            )
-        summary = f"{report.ok} ok, {report.warn} warn, {report.fail} fail"
-        self.query_one("#doctor-summary", Static).update(summary)
-        self.notify(summary)
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "repo-file" and event.value is not Select.BLANK:
+            self.load_repo_file()
+        elif event.select.id == "os-bundle":
+            self.query_one("#os-bundle-custom", Input).display = event.value == "custom"
 
 
 def run_tui(config: Config, gh: Gh) -> None:

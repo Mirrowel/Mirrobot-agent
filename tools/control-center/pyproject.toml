@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Repository setup control center for a Mirrobot deployment"
 requires-python = ">=3.11"
 dependencies = [
-  "textual>=0.80",
+  "textual>=6.0",
   "rich>=13.0",
   "tomlkit>=0.13",
 ]

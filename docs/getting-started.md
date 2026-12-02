@@ -121,13 +121,13 @@ If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or
 
 ## Optional: the setup control center
 
-The repository ships a local TUI that does the setup work for you: it resolves the file-backed secrets, writes the Actions secrets and variables, seeds the labels, applies the Actions event policy and the branch ruleset, runs the doctor and can trigger Agent Bootstrap. It works from whatever Mirrobot clone you launch it in.
+The repository ships a local TUI that does the setup work for you: it edits the OpenCode and OpenShare configs without showing a key, writes the Actions secrets and variables, seeds the labels, applies the Actions event policy and the branch ruleset, runs the doctor and can trigger Agent Bootstrap. It works from whatever Mirrobot clone you launch it in.
 
 ```bash
 uv run --project tools/control-center mirrobot-control-center
 ```
 
-It starts in dry-run mode: it shows every planned write and touches nothing. The repository root gains a gitignored `control-center.toml` with the file paths, policy, ruleset and public values (create it with `--init-config`). The Settings screen edits that file. When dry run is off, Apply and the Repo buttons ask for confirmation; existing live variables are preserved unless they are listed under `[variables]`. The tool docs, the screen guide and the source table are in [tools/control-center/README.md](../tools/control-center/README.md).
+Every save and every apply shows a diff first; nothing is written until you confirm it. It starts in dry-run mode, where confirming is a preview. The Status screen leads with the doctor and routes each problem to the screen that fixes it. The repository root gains a gitignored `control-center.toml` with the file paths, policy, ruleset and public values; the Settings screen edits it. A plain apply preserves secrets and variables that are already set. The screen guide, preservation rules and profiles are in [tools/control-center/README.md](../tools/control-center/README.md).
 
 The doctor is also available without the TUI:
 
