@@ -32,3 +32,5 @@ Several mechanics repeat across the agent workflows; documented once here, refer
 - **Reactions**: the post that triggered the run gets 👀 → 🚀/😕 everywhere: comments, inline review comments, PR and issue bodies, discussion subjects (GraphQL). The agent may add its own tasteful reactions.
 - **Pause switch**: the `AGENT_PAUSED` variable makes every agent workflow skip visibly (gray). The stub and gate keep running so merges stay blocked while paused.
 - **Merge orders**: a maintainer's explicit order to merge a PR ends through the merge endpoint (`/tmp/instructions/merge.md`): the agent's own approving review at the final head, the compliance status read (it may start the check with `/tmp/post/run-compliance.sh`, the one dispatch an agent session is allowed), then a merge pinned to that head. It never merges on its own initiative and never bypasses the ruleset.
+
+<!-- run-summary live check -->
