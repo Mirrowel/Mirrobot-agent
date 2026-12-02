@@ -34,7 +34,7 @@
 # ============================================================================
 
 name: Compliance Check
-run-name: Compliance check · PR #${{ inputs.pr_number || github.run_id }}
+run-name: "Compliance check · PR #${{ inputs.pr_number || github.run_id }}"
 
 # Prevent concurrent runs for the same PR
 concurrency:

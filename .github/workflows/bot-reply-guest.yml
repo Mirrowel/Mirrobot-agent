@@ -1,5 +1,5 @@
 name: Bot Reply (Guest)
-run-name: Guest reply · ${{ inputs.targetRepo || 'guest' }} #${{ inputs.threadNumber || github.run_id }}
+run-name: "Guest reply · ${{ inputs.targetRepo || 'guest' }} #${{ inputs.threadNumber || github.run_id }}"
 
 # EXECUTES FROM: THE DEFAULT BRANCH, always (dispatched by mention-poller.yml
 # via handle-mentions.sh; workflow_dispatch is default-branch-guaranteed).
