@@ -4,6 +4,10 @@ One TUI for setting up, checking and maintaining a Mirrobot deployment. It reads
 
 **Every save and every apply shows a diff first.** Nothing is written until you confirm it. The default is a dry run: with dry run on, confirming a diff is a preview and writes nothing; the CLI writes only with `--apply`.
 
+![The doctor on the Status screen](../../docs/assets/control-center/dashboard.png)
+
+More screens: [secrets](../../docs/assets/control-center/secrets.png), [variables](../../docs/assets/control-center/variables.png), [OpenCode](../../docs/assets/control-center/opencode.png), [permission profile](../../docs/assets/control-center/opencode-permission.png), [OpenShare](../../docs/assets/control-center/openshare.png), [repo](../../docs/assets/control-center/repo.png), [settings](../../docs/assets/control-center/settings.png), [a diff](../../docs/assets/control-center/diff.png). Captured from a demo workspace.
+
 ## Run
 
 `uv` is the recommended runner:
