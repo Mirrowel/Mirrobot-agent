@@ -912,7 +912,9 @@ def show_run(cfg: dict, repo: str, run: dict, token: str,
         url = None
         live_failed = True
     if url:
-        ui_panel(url, "Live share (from the run's annotation)")
+        print("\nLive share (from the run's annotation):")
+        print(url)
+        print()
         if open_browser or ui_confirm("Open the live share?", default=False):
             _open_url(url)
     elif not live_failed:
@@ -1020,7 +1022,8 @@ def tui_browse(cfg: dict) -> None:
         show_run(cfg, repo, chunk[index - 1], token, open_browser=False)
 
 
-def cmd_run(cfg: dict, run_id: str, open_browser: bool) -> int:
+def cmd_run(cfg: dict, run_id: str, open_browser: bool,
+            assume_yes: bool = False) -> int:
     repo = resolve_repo(cfg)
     if not repo:
         print("cannot resolve the repository: run inside a checkout, set "
@@ -1037,7 +1040,7 @@ def cmd_run(cfg: dict, run_id: str, open_browser: bool) -> int:
     if run.get("path") not in RUN_PATHS:
         print(f"run {run_id} is {run.get('path') or 'not an archive lane'}; "
               "only thread/compliance/guest runs carry sessions")
-    show_run(cfg, repo, run, token, open_browser, assume_yes=False)
+    show_run(cfg, repo, run, token, open_browser, assume_yes=assume_yes)
     return 0
 
 
@@ -1317,7 +1320,8 @@ def main(argv: list[str]) -> int:
     if args and args[0] == "setup":
         return cmd_setup()
     if args and args[0] == "run" and len(args) >= 2:
-        return cmd_run(load_config(), args[1], want_open)
+        return cmd_run(load_config(), args[1], want_open,
+                       assume_yes=want_open or want_save)
     if args and args[0] == "library":
         cmd_library(load_config())
         return 0
