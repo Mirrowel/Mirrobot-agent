@@ -128,7 +128,7 @@ Everything is *up to*, newest-first, deduped. **The shared PR discussion fetch f
 ```
 
 Rules:
-- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`. Bootstrap's seeded template spells the guest key `bot-reply-guest`; no lane reads that entry, so set `bot-reply` to override the guest model.
+- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`.
 - Empty string = not set → falls back to the global model: `OPENCODE_MODEL`, or the config's own `model` field. Missing keys: same fallback. Fill what you want, leave the rest.
 - `"fast"` (optional) sets that agent's `small_model`. opencode uses `small_model` for session-title generation, so the override only matters for completeness.
 - Malformed JSON **fails the run with a visible error**: never a silent global fallback.
@@ -292,7 +292,7 @@ Not a variable. One committed file, `.github/labels.txt`, one line per label (`n
 
 ## Secrets
 
-`Settings → Secrets and variables → Actions → Secrets`. Minimal set: `OPENCODE_CONFIG_JSON` (carrying a `model` field, or with the separate `OPENCODE_MODEL` below) + one identity pair.
+`Settings → Secrets and variables → Actions → Secrets`. Minimal set: `OPENCODE_CONFIG_JSON` (carrying a `model` field, or with the separate `OPENCODE_MODEL` below) + at least one identity pair.
 
 ### `OPENCODE_MODEL`
 Main model, `provider/model` (e.g. `anthropic/claude-sonnet-4`). Optional when your config carries a `model` field; when set it overrides that field. Per-agent overrides (above) beat this.
@@ -325,7 +325,7 @@ Private archive links for content packs, in the same format as [`CONTENT_PACKS`]
 gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when prompted
 ```
 
-### Identity pair, exactly one of:
+### Identity pair, at least one of:
 
 | | Secret(s) | Notes |
 |---|---|---|
@@ -333,6 +333,8 @@ gh secret set CONTENT_PACKS_PRIVATE -R <owner>/<repo>   # paste the link when pr
 | **App mode** | `BOT_APP_ID` + `BOT_PRIVATE_KEY` | Full PEM contents including BEGIN/END lines. App permissions: Contents read/write, Issues read/write, Pull requests read/write, Discussions read/write, Commit statuses read/write, Actions read/write; Variables: write if you want Bootstrap to seed via the App. |
 
 Present account token → account mode; else App pair → app mode; else workflows fail with a clear error.
+
+Both may be set. Bot Setup keeps the account active and ignores the App pair, so this is a supported split: the account runs the conversational lanes while the App is reserved for the compliance gate. Add the App's full `name[bot]` login to `BOT_IDENTITIES`; switch the compliance verify job to the App installation token; then set the ruleset required status integration id to the App ID so only that App can satisfy `compliance-check`. The control center exposes the integration id field and reports the split as valid.
 
 ### `SESSION_ARTIFACT_PUBKEY` (optional)
 RSA **public** key (PEM) sealing the session archive, the snapshot artifact and the summary blob. The current format (`MRB3`) compresses the payload with xz, encrypts it once with AES-256-CBC + HMAC-SHA256, and wraps the content key for the operator (RSA-OAEP); the same file carries a second wrap for the workflow under `SESSION_STATE_KEY`. Without it, the passive track cannot produce encrypted artifacts. One-command setup: `python decrypt_share_link.py setup` generates the pair, offers to set the secret through `gh`, prints the manual steps otherwise, and keeps the private key local. The archive is authenticated before decryption, so a modified file or a wrong key fails instead of producing partial JSON. See [security.md](security.md#encrypted-session-sharing).
@@ -349,7 +351,7 @@ Without it the exporter warns and seals the archive for the operator only; the a
 ### `MAGIC_CONTEXT_CONFIG_JSON` (optional)
 Magic Context is armed by a plugin entry, not a variable: add `@cortexkit/opencode-magic-context@<version>` to the `plugin` array inside `OPENCODE_CONFIG_JSON`. Bot Setup detects that entry, stages this config at `~/.config/cortexkit/magic-context.jsonc`, exports the runner's store path, and deletes the file after boot. Remove the plugin entry to turn Magic Context off and return the lanes to native compaction. When the plugin is listed and this secret is missing, Bot Setup fails loudly instead of running Magic Context with defaults.
 
-The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret:
+The source lives gitignored at `magic_context.config.jsonc` (the `custom_providers.json` pattern) and is sealed into the secret. Start from the committed `magic_context.EXAMPLE.jsonc`, the compaction-only shape with a placeholder historian model; the control center's OpenCode screen creates the file from it and seals the secret. To seal by hand:
 
 ```bash
 jq -c . magic_context.config.jsonc | gh secret set MAGIC_CONTEXT_CONFIG_JSON

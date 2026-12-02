@@ -1,0 +1,37 @@
+{
+  // Magic Context plugin config for Mirrobot: compaction only.
+  // Copy to magic_context.config.jsonc (gitignored), point the historian at
+  // your models, and seal it as MAGIC_CONTEXT_CONFIG_JSON from the OpenCode
+  // screen of the control center. The plugin entry lives in OPENCODE_CONFIG_JSON.
+  "$schema": "https://raw.githubusercontent.com/cortexkit/magic-context/master/assets/magic-context.schema.json",
+  "enabled": true,
+  "auto_update": false,
+  "compaction": { "enabled": true },
+  "system_prompt_injection": { "enabled": true },
+  "prompt_surface": { "default": "light" },
+  "historian": {
+    "disable": false,
+    "two_pass": false,
+    "opencode": {
+      "model": { "model": "your-provider/your-fast-model", "variant": "high" },
+      "fallback_models": [],
+      "variant": "high"
+    }
+  },
+  "dreamer": { "disable": true, "inject_docs": false },
+  "memory": {
+    "enabled": false,
+    "auto_promote": false,
+    "auto_search": { "enabled": false },
+    "git_commit_indexing": { "enabled": false }
+  },
+  "smart_notes": { "enabled": false, "retina_handoff": false },
+  "embedding": { "provider": "off" },
+  "rerank": { "provider": "off" },
+  "caveman_text_compression": { "enabled": false },
+  "temporal_awareness": false,
+  "commit_cluster_trigger": { "enabled": false },
+  "mural": { "enabled": false },
+  "keep_subagents": false,
+  "fail_closed_blocking": false
+}

@@ -13,7 +13,7 @@ Seeds eleven **variables** with their safe defaults or prefilled templates:
 |---|---|
 | `AGENT_PAUSED` | `false` |
 | `AGENT_PAUSED_PARTS_JSON` | `{"pr-review":false,"bot-reply":false,"bot-reply-guest":false,"compliance-check":false,"issue-analysis":false}` |
-| `AGENT_MODELS_JSON` | `{"thread-turn":{"model":"","fast":""},"bot-reply-guest":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}` |
+| `AGENT_MODELS_JSON` | `{"thread-turn":{"model":"","fast":""},"bot-reply":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}` |
 | `BOT_IDENTITIES` | Account mode: the `/user` login. App mode: `mirrobot-agent, mirrobot-agent[bot]`. |
 | `BOT_TRIGGERS` | `mirrobot, mirrobot-agent` |
 | `CONTEXT_LIMITS_JSON` | `{"comments":30,"reviews":15,"own-reviews":5,"threads-per-review":25,"thread-comments":10,"orphan-threads":20,"orphan-thread-comments":10,"discussion-threads":40,"discussion-replies":30,"body-chars":4000}` |
@@ -23,7 +23,7 @@ Seeds eleven **variables** with their safe defaults or prefilled templates:
 | `OPENSHARE_PASSIVE` | `true` |
 | `OPEN_TRIGGERING` | `true` |
 
-The seeded `AGENT_MODELS_JSON` template spells the guest key `bot-reply-guest`, but the guest lane reads `bot-reply`; put a guest override under `bot-reply`.
+The `AGENT_MODELS_JSON` keys are `thread-turn`, `bot-reply` (the guest lane reads this key) and `compliance-check`.
 
 `OPENSHARE_BUNDLE_URL`, `GUEST_REPO_RULES` and `CONTENT_PACKS` are deliberately NOT seeded (absence is their documented default); the run summary's manual commands show how to set them. The optional `REVIEW_DRAFT_PRS`, `OPENSHARE_SNAPSHOT` and `SESSION_STATE_KEEP_HISTORY` are also left absent, with their documented defaults.
 

@@ -1,0 +1,57 @@
+# Mirrobot control center configuration.
+# Copy to control-center.toml in the repository root, or create it from the
+# Settings screen. This file holds paths and public values only. Secret values
+# stay in the files below and are read at apply time.
+
+[repo]
+# name = "owner/name"   # auto-detected from git or gh when omitted
+
+[flags]
+# dry_run = true means every apply is a preview: the diff shows and nothing is written.
+dry_run = true
+# reset_secrets = true also re-sets secrets that already exist from their files.
+# A plain apply preserves them; set one explicitly from the Secrets screen to change it.
+reset_secrets = false
+
+[paths]
+custom_providers = "custom_providers.json"
+magic_context = "magic_context.config.jsonc"
+openshare = ".github/plugins/openshare.ci.config.json"
+bot_token = "token.txt"
+# App-mode identity and the artifact key are optional PEM/state files.
+bot_private_key = ""
+artifact_pubkey = ""
+state_key = ""
+
+[policy]
+name = "Allow pull_request_target for agent PR triggers"
+workflows = [
+  ".github/workflows/pr-review-trigger.yml",
+  ".github/workflows/compliance-gate.yml",
+]
+allowed_events = ["pull_request_target"]
+enforcement = "active"
+
+[ruleset]
+name = "Base branch protection"
+branches = ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/dev"]
+required_status_checks = ["compliance-check"]
+required_approvals = 0
+bypass_role = 5
+# 0 lets any identity post the required status; the App ID pins it to that App.
+required_status_integration_id = 0
+enforcement = "active"
+
+[variables]
+# Public variable overrides. A name listed here is written on apply even when
+# the live variable already exists; every other live value is preserved.
+# CONTENT_PACKS = "Owner/agent-pack@main"
+# OPENSHARE_SNAPSHOT = "auto"
+# GUEST_REPO_RULES = "Owner/this-repo:deny"
+# BOT_IDENTITIES = "mirrobot-agent, mirrobot-agent[bot]"
+
+# A profile lets this checkout's files target another repository on purpose.
+# --repo refuses a repository that is not this checkout until a profile exists:
+# [profiles."owner/other-repo"]
+# [profiles."owner/other-repo".paths]
+# custom_providers = "other-config.json"

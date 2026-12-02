@@ -37,11 +37,13 @@ By default, with the `SESSION_ARTIFACT_PUBKEY` secret set, every agent run seals
 3. Copy `.github/plugins/openshare.ci.EXAMPLE.json` to `.github/plugins/openshare.ci.config.json` (gitignored), fill in your worker URL, the scoped token, and a viewer `authLogin`/`authPassword` (every share is login-gated).
 4. Seal it: `jq -c . .github/plugins/openshare.ci.config.json | gh secret set OPENSHARE_CONFIG_JSON -R <owner>/<repo>`.
 
+The control center's OpenShare tab does the same steps as a form: it writes the starter config from the committed example, edits the worker, scoped token, viewer credentials, TTL, share mode and meta, seals the secret, and sets the bundle target (blank = the released master line; the official dev URL tracks the dev branch).
+
 From then on, bot-setup fetches the released plugin bundle at boot (deleted again right after), each session streams to your worker, and the run page shows an encrypted live-share link mid-run (decrypt it with `decrypt_share_link.py`, click, watch). Details: [configuration.md](configuration.md#openshare_config_json-optional).
 
 ## Step 1, pick an identity
 
-The agent speaks to GitHub as exactly one of two shapes. Decide now, because it decides which secrets you'll add:
+The agent speaks to GitHub as an account or a GitHub App. Choose the shape that fits; setting both is also valid and is the compliance split (account for the conversational lanes, App for the compliance gate). Decide now, because it decides which secrets you'll add:
 
 | | Bot account (recommended) | GitHub App |
 |---|---|---|
@@ -55,7 +57,7 @@ Either way, the account/App needs **Write** on the repository (direct collaborat
 
 If you rename anything, read [customization.md](customization.md#renaming-the-agent); identity is matched case-insensitively in a couple of places you'll want to update.
 
-## Step 2, add secrets (the config plus one identity pair)
+## Step 2, add secrets (the config plus at least one identity pair)
 
 `Settings → Secrets and variables → Actions → Secrets`:
 
@@ -63,7 +65,7 @@ If you rename anything, read [customization.md](customization.md#renaming-the-ag
 |---|---|
 | `OPENCODE_CONFIG_JSON` | Your complete [OpenCode](https://opencode.ai/docs/config) config (providers, API keys, permissions, `model`) minified to one line. Start from the committed template: `.github/actions/bot-setup/permissions.example.json` |
 | `OPENCODE_MODEL` | Optional. Main model in `provider/model` format, e.g. `anthropic/claude-sonnet-4`. When set it overrides the config's `model`; omit it when the config carries one |
-| `ACCOUNT_GH_TOKEN` *or* `BOT_APP_ID` + `BOT_PRIVATE_KEY` | The identity pair you picked in step 1 |
+| `ACCOUNT_GH_TOKEN` *or* `BOT_APP_ID` + `BOT_PRIVATE_KEY` | The identity pair you picked in step 1; you may set both for the compliance split |
 
 ```bash
 # minify the template (or your own config) to one byte-exact line first:
@@ -99,6 +101,8 @@ For the compliance audit to actually *block* merges, make it a required status c
 2. Require a pull request before merging, and require status checks to pass → search for `compliance-check` → check it.
 3. Two toggles stay off: "Restrict updates" (with an admin-only bypass it deadlocks bot merges entirely) and "Require approval of the most recent reviewable push" (enforced even at zero required approvals: after the bot pushes a fix, its own approval cannot cover its own push, and you cannot approve your own PR).
 
+If you keep both the account and the App identity, the App can own the compliance gate: switch the compliance verify job to the App installation token, then set the required check's integration to the App ID so the account cannot post a passing `compliance-check`. The control center's ruleset field and doctor support this; the workflow switch is a separate change.
+
 On a public repository, GitHub blocks `pull_request_target` by default unless an Actions event policy allows it. Both `PR Review Trigger` and `Compliance Gate` run on that event, so allow it under `Settings → Actions → Policies` (or at the organization level). Without that policy, automatic reviews and the pending `compliance-check` status never start.
 
 With that in place you may tell the agent to merge a PR (`@mirrobot-agent merge`). It never merges on its own initiative, and under your order it still works the gate itself: its own approving review at the final head, the compliance status read, then the merge.
@@ -114,6 +118,22 @@ Open an issue or PR and write:
 Within about a minute you should see a 👀 reaction, then a reply. On a PR, the review chain fires on its own: you'll see `PR Review Trigger` decide, `Thread Turn` run, and a pending `compliance-check` status appear.
 
 If nothing happens, check `Actions` in order: **Agent Router** ran (comments) or **PR Review Trigger** ran (PR events) → it dispatched **Thread Turn** (or **Compliance Check**) → that workflow ran. Also confirm the Actions event policy from Step 3 allows `pull_request_target`. The workflow pages explain what a failed run means.
+
+## Optional: the setup control center
+
+The repository ships a local TUI that does the setup work for you: it edits the OpenCode and OpenShare configs without showing a key, writes the Actions secrets and variables, seeds the labels, applies the Actions event policy and the branch ruleset, runs the doctor and can trigger Agent Bootstrap. It works from whatever Mirrobot clone you launch it in.
+
+```bash
+uv run --project tools/control-center mirrobot-control-center
+```
+
+Every save and every apply shows a diff first; nothing is written until you confirm it. It starts in dry-run mode, where confirming is a preview. The Status screen leads with the doctor and routes each problem to the screen that fixes it. The repository root gains a gitignored `control-center.toml` with the file paths, policy, ruleset and public values; the Settings screen edits it. A plain apply preserves secrets and variables that are already set. The screen guide, preservation rules and profiles are in [tools/control-center/README.md](../tools/control-center/README.md).
+
+The doctor is also available without the TUI:
+
+```bash
+uv run --project tools/control-center mirrobot-control-center --doctor
+```
 
 ## What's yours vs. what's machinery
 
