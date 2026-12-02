@@ -6,7 +6,9 @@ import json
 import subprocess
 from typing import Any
 
-from control_center.gh import Gh
+import pytest
+
+from control_center.gh import Gh, GhError
 
 
 class FakeRunner:
@@ -63,3 +65,29 @@ def test_api_write_dry_run() -> None:
     action = gh.api_write("POST", "repos/o/r/actions/policies", {"name": "x"})
     assert action.ok is True
     assert runner.calls == []
+
+
+def test_variable_delete_uses_gh() -> None:
+    runner = FakeRunner()
+    gh = Gh(repo="o/r", dry_run=False, runner=runner)
+    action = gh.variable_delete("CONTENT_PACKS")
+    assert action.detail == "deleted"
+    assert runner.calls[-1]["args"][:4] == ["gh", "variable", "delete", "CONTENT_PACKS"]
+
+
+def test_workflow_run_records_in_dry_run() -> None:
+    runner = FakeRunner()
+    gh = Gh(repo="o/r", dry_run=True, runner=runner)
+    assert gh.workflow_run("agent-bootstrap.yml") == ""
+    assert runner.calls == []
+    assert gh.actions[-1].detail == "would dispatch"
+
+
+def test_unparseable_secret_list_is_an_error() -> None:
+    class BadRunner:
+        def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(args, 0, stdout="not json", stderr="")
+
+    gh = Gh(repo="o/r", dry_run=True, runner=BadRunner())
+    with pytest.raises(GhError):
+        gh.secret_list()

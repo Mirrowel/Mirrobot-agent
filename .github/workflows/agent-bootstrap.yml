@@ -109,7 +109,7 @@ jobs:
           declare -A DEFAULTS=(
             [AGENT_PAUSED]="false"
             [AGENT_PAUSED_PARTS_JSON]='{"pr-review":false,"bot-reply":false,"bot-reply-guest":false,"compliance-check":false,"issue-analysis":false}'
-            [AGENT_MODELS_JSON]='{"thread-turn":{"model":"","fast":""},"bot-reply-guest":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}'
+            [AGENT_MODELS_JSON]='{"thread-turn":{"model":"","fast":""},"bot-reply":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}'
             [BOT_IDENTITIES]="$IDENT_SEED"
             [BOT_TRIGGERS]="mirrobot, mirrobot-agent"
             [CONTEXT_LIMITS_JSON]='{"comments":30,"reviews":15,"own-reviews":5,"threads-per-review":25,"thread-comments":10,"orphan-threads":20,"orphan-thread-comments":10,"discussion-threads":40,"discussion-replies":30,"body-chars":4000}'
@@ -277,7 +277,7 @@ jobs:
           gh variable set AGENT_PAUSED -R <owner>/<repo> --body "false"
           gh variable set OPEN_TRIGGERING -R <owner>/<repo> --body "true"
           gh variable set AGENT_PAUSED_PARTS_JSON -R <owner>/<repo> --body '{"pr-review":false,"bot-reply":false,"compliance-check":false,"issue-analysis":false}'
-          gh variable set AGENT_MODELS_JSON -R <owner>/<repo> --body '{"thread-turn":{"model":"","fast":""},"bot-reply-guest":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}'
+          gh variable set AGENT_MODELS_JSON -R <owner>/<repo> --body '{"thread-turn":{"model":"","fast":""},"bot-reply":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}'
           gh variable set BOT_IDENTITIES -R <owner>/<repo> --body 'your-bot-name'
           gh variable set BOT_TRIGGERS -R <owner>/<repo> --body "your-bot-name, your-other-name"
           gh variable set CONTEXT_LIMITS_JSON -R <owner>/<repo> --body '{"comments":30,"reviews":15,"own-reviews":5,"threads-per-review":25,"thread-comments":10,"orphan-threads":20,"orphan-thread-comments":10,"discussion-threads":40,"discussion-replies":30,"body-chars":4000}'

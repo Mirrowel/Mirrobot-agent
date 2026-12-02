@@ -10,6 +10,8 @@ import json
 import math
 import re
 import secrets
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,6 +24,10 @@ GITHUB_SECRET_LIMIT = 48 * 1024
 
 class SourceError(RuntimeError):
     """A source could not be read or validated."""
+
+    def __init__(self, message: str, *, missing: bool = False) -> None:
+        super().__init__(message)
+        self.missing = missing
 
 
 @dataclass
@@ -101,17 +107,50 @@ def strip_jsonc(raw: str) -> str:
             continue
         out.append(ch)
         i += 1
-    cleaned = "".join(out)
-    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
-    return cleaned
+    return _remove_trailing_commas("".join(out))
+
+
+def _remove_trailing_commas(text: str) -> str:
+    """Drop a comma that is followed only by whitespace and a closing bracket."""
+    out: list[str] = []
+    in_string = False
+    escaped = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < len(text) and text[j] in " \t\r\n":
+                j += 1
+            if j < len(text) and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _read(path: Path) -> str:
     if not path.exists():
-        raise SourceError(f"file not found: {path}")
+        raise SourceError(f"file not found: {path}", missing=True)
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise SourceError(f"cannot read {path}: {exc}") from exc
 
 
@@ -127,7 +166,7 @@ def _path_for(entry: Entry, config: Config) -> Path:
     }
     value = mapping.get(entry.name) or entry.path
     if not value:
-        raise SourceError(f"{entry.name}: no file path configured")
+        raise SourceError(f"{entry.name}: no file path configured", missing=True)
     return config.resolve_path(value)
 
 
@@ -135,72 +174,122 @@ def _pem_head(raw: str) -> str:
     return raw.strip().splitlines()[0] if raw.strip() else ""
 
 
-def validate(entry: Entry, value: str) -> list[str]:
+def _permission_drift(repo_root: Path, value: str) -> list[str]:
+    script = repo_root / ".github" / "actions" / "bot-setup" / "permission-drift.py"
+    example = script.with_name("permissions.example.json")
+    if not script.exists() or not example.exists():
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), str(example), "-"],
+            input=value,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ["permission drift check skipped"]
+    if proc.returncode != 0:
+        return ["permission drift check skipped"]
+    try:
+        count = int((proc.stdout or "0").strip() or "0")
+    except ValueError:
+        return ["permission drift check skipped"]
+    if count:
+        return [f"{count} permission rule(s) are looser than permissions.example.json"]
+    return []
+
+
+def _json_value(entry: Entry, value: str):
+    try:
+        return json.loads(
+            value,
+            parse_constant=_reject_constant,
+            parse_float=_finite_float,
+        )
+    except (ValueError, RecursionError) as exc:
+        raise SourceError(f"{entry.name}: invalid JSON: {exc}") from exc
+
+
+def validate(entry: Entry, value: str, repo_root: Path | None = None) -> list[str]:
     """Return validation warnings for a resolved value."""
     warnings: list[str] = []
     rule = entry.validator
     if not rule:
         return warnings
+    text = value.strip()
     if rule.startswith("enum:"):
         allowed = rule.split(":", 1)[1].split(",")
-        if value and value not in allowed:
+        if text and text not in allowed:
             raise SourceError(f"{entry.name}: expected one of {', '.join(allowed)}")
         return warnings
-    if rule == "json-object":
-        data = json.loads(value)
-        if not isinstance(data, dict):
+    if rule in {"json-object", "json-array"}:
+        data = _json_value(entry, value)
+        if rule == "json-object" and not isinstance(data, dict):
             raise SourceError(f"{entry.name}: expected a JSON object")
-        return warnings
-    if rule == "json-array":
-        data = json.loads(value)
-        if not isinstance(data, list):
+        if rule == "json-array" and not isinstance(data, list):
             raise SourceError(f"{entry.name}: expected a JSON array, for example [\"pattern\"]")
         return warnings
     if rule == "integer":
-        if value and not re.fullmatch(r"-?\d+", value.strip()):
+        if text and not re.fullmatch(r"-?\d+", text):
             raise SourceError(f"{entry.name}: expected an integer")
         return warnings
     if rule == "boolean":
-        if value and value.strip() not in {"true", "false"}:
+        if text and text not in {"true", "false"}:
             raise SourceError(f"{entry.name}: expected exactly true or false")
         return warnings
     if rule == "hex128":
-        if value and not re.fullmatch(r"[0-9a-fA-F]{128}", value.strip()):
+        if text and not re.fullmatch(r"[0-9a-fA-F]{128}", text):
             raise SourceError(f"{entry.name}: expected 128 hex characters")
         return warnings
     if rule == "url":
-        if value and not re.match(r"^https?://", value.strip()):
+        if text and not re.match(r"^https?://", text):
             raise SourceError(f"{entry.name}: expected an http(s) URL")
         return warnings
+    if rule == "pat":
+        if text and not re.fullmatch(
+            r"(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|[0-9a-fA-F]{40})", text
+        ):
+            raise SourceError(f"{entry.name}: expected a classic or fine-grained PAT")
+        return warnings
     if rule in {"public-key", "private-key"}:
-        if not value.strip():
+        if not text:
             return warnings
-        head = _pem_head(value)
-        if rule == "public-key" and not head.startswith("-----BEGIN "):
+        head = _pem_head(text)
+        if rule == "public-key" and "PUBLIC KEY" not in head:
             raise SourceError(f"{entry.name}: expected a PEM public key")
-        if rule == "private-key" and not head.startswith("-----BEGIN "):
+        if rule == "private-key" and "PRIVATE KEY" not in head:
             raise SourceError(f"{entry.name}: expected a PEM private key")
         return warnings
     if rule == "digits":
-        if value and not value.strip().isdigit():
-            raise SourceError(f"{entry.name}: expected an numeric App ID")
+        if text and not text.isdigit():
+            raise SourceError(f"{entry.name}: expected a numeric App ID")
         return warnings
     if rule == "model":
-        if value and "/" not in value:
+        if text and "/" not in text:
             raise SourceError(f"{entry.name}: expected provider/model")
         return warnings
     if rule == "url-list":
-        for item in [i.strip() for i in value.split(",") if i.strip()]:
+        for item in [i.strip() for i in text.split(",") if i.strip()]:
             if not re.match(r"^https?://", item):
                 raise SourceError(f"{entry.name}: every entry must be an http(s) URL")
         return warnings
+    if rule == "pack-list":
+        for item in [i.strip() for i in text.split(",") if i.strip()]:
+            if re.match(r"^https?://", item):
+                continue
+            if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(@[A-Za-z0-9_.-]+)?", item):
+                continue
+            raise SourceError(f"{entry.name}: {item!r} is not a URL or owner/repo[@ref]")
+        return warnings
     if rule == "repo-rules":
-        for item in [i.strip() for i in value.split(",") if i.strip()]:
-            if not item.rsplit(":", 1)[-1].lower() in {"allow", "deny"}:
-                raise SourceError(f"{entry.name}: {item!r} must end in :allow or :deny")
+        for item in [i.strip() for i in text.split(",") if i.strip()]:
+            if item.rsplit(":", 1)[-1].lower() not in {"allow", "deny"}:
+                warnings.append(f"{item!r} has no :allow or :deny suffix and is ignored")
         return warnings
     if rule == "opencode-config":
-        data = json.loads(value)
+        data = _json_value(entry, value)
         if not isinstance(data, dict):
             raise SourceError(f"{entry.name}: expected a JSON object")
         if "permission" not in data:
@@ -209,6 +298,8 @@ def validate(entry: Entry, value: str) -> list[str]:
             warnings.append("minified config is over the 48 KB secret limit")
         if not data.get("model") and not data.get("small_model"):
             warnings.append("the config has no model field; set OPENCODE_MODEL or add one")
+        if repo_root is not None:
+            warnings.extend(_permission_drift(repo_root, value))
         return warnings
     return warnings
 
@@ -219,6 +310,7 @@ def resolve(
     *,
     prompt_value: str | None = None,
     gh: Gh | None = None,
+    allow_generate: bool = True,
 ) -> Resolved:
     """Resolve one entry to the value to write."""
     source = entry.source
@@ -232,29 +324,38 @@ def resolve(
             value = minify_json(strip_jsonc(raw), label)
         else:
             value = raw.strip()
-        warnings = validate(entry, value)
+        warnings = validate(entry, value, repo_root=config.repo_root)
         return Resolved(entry, value, str(path), warnings)
 
     if source == "prompt":
         if prompt_value is None:
-            prompt_value = config.values.get(entry.name)
+            if entry.kind == "variable":
+                prompt_value = config.variables.get(entry.name)
+            if prompt_value is None:
+                prompt_value = config.values.get(entry.name)
         if prompt_value is None:
-            raise SourceError(f"{entry.name}: a value is required")
+            raise SourceError(f"{entry.name}: a value is required", missing=True)
         value = prompt_value.strip()
-        warnings = validate(entry, value)
+        warnings = validate(entry, value, repo_root=config.repo_root)
         return Resolved(entry, value, "prompt/config", warnings)
 
     if source == "generate":
         if prompt_value is not None and prompt_value.strip():
             value = prompt_value.strip()
-            warnings = validate(entry, value)
+            warnings = validate(entry, value, repo_root=config.repo_root)
             return Resolved(entry, value, "prompt/staged", warnings)
-        if entry.name == "SESSION_STATE_KEY":
+        state_path = config.paths.state_key
+        if state_path:
+            path = config.resolve_path(state_path)
+            if path.exists():
+                value = _read(path).strip()
+                warnings = validate(entry, value, repo_root=config.repo_root)
+                return Resolved(entry, value, str(path), warnings)
+        if allow_generate and entry.name == "SESSION_STATE_KEY":
             value = secrets.token_hex(64)
-        else:
-            raise SourceError(f"{entry.name}: no generator for this entry")
-        warnings = validate(entry, value)
-        return Resolved(entry, value, "generated", warnings)
+            warnings = validate(entry, value, repo_root=config.repo_root)
+            return Resolved(entry, value, "generated", warnings)
+        return Resolved(entry, "", "absent")
 
     if source == "auto":
         if entry.name == "BOT_IDENTITIES" and gh is not None:
@@ -267,14 +368,13 @@ def resolve(
             login = str(gh.user().get("login", "")).strip()
             if login:
                 return Resolved(entry, login, "github /user (operator)")
-        value = ""
-        return Resolved(entry, value, "auto", [])
+        return Resolved(entry, "", "auto", [])
 
     if source == "literal":
         value = config.variables.get(entry.name, entry.default)
         if not value and entry.default:
             value = entry.default
-        warnings = validate(entry, value)
+        warnings = validate(entry, value, repo_root=config.repo_root)
         return Resolved(entry, value, "config/default", warnings)
 
     raise SourceError(f"{entry.name}: unsupported source {source}")

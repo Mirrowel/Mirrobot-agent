@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+import re
 import secrets
-from pathlib import Path
-from typing import Iterable
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -23,6 +22,7 @@ from textual.widgets import (
     Switch,
     TabbedContent,
     TabPane,
+    TextArea,
 )
 
 from . import catalog
@@ -30,7 +30,13 @@ from .apply import ApplyResult, apply_all
 from .config import Config, load_config, save_config
 from .doctor import Check, Report, run_doctor
 from .gh import Gh, GhError
-from .sources import SourceError, resolve
+from .sources import SourceError, resolve, validate
+
+ENFORCEMENT = {"active", "disabled", "evaluate"}
+
+
+def _split_list(text: str) -> list[str]:
+    return [item.strip() for item in text.split(",") if item.strip()]
 
 CSS = """
 Screen { background: $surface; }
@@ -41,6 +47,16 @@ DataTable { height: 1fr; }
 .actions { height: auto; padding: 1 0; }
 #doctor-summary { padding: 0 1; }
 #repo-status { padding: 0 1; color: $text-muted; }
+#prompt-box {
+    width: 70%;
+    height: auto;
+    max-height: 80%;
+    padding: 1 2;
+    border: solid $primary;
+    background: $panel;
+}
+#prompt-text { height: 10; }
+#cfg-variable-overrides { height: 8; }
 Footer { background: $panel; }
 """
 
@@ -103,6 +119,61 @@ class VariableEdit(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class MultilinePrompt(ModalScreen[str | None]):
+    """Ask for a multi-line value such as a PEM key."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, name: str, hint: str) -> None:
+        super().__init__()
+        self.name = name
+        self.hint = hint
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="prompt-box"):
+            yield Label(f"Set {self.name}")
+            yield Static(self.hint, classes="hint")
+            yield TextArea(id="prompt-text")
+            with Horizontal(classes="actions"):
+                yield Button("Set", variant="primary", id="ok")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "ok":
+            value = self.query_one(TextArea).text.strip()
+            self.dismiss(value or None)
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class Confirm(ModalScreen[bool]):
+    """Confirm a write before it leaves dry run."""
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, message: str, confirm_label: str = "Apply") -> None:
+        super().__init__()
+        self.message = message
+        self.confirm_label = confirm_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="prompt-box"):
+            yield Label("Confirm")
+            yield Static(self.message)
+            with Horizontal(classes="actions"):
+                yield Button(self.confirm_label, variant="primary", id="ok")
+                yield Button("Cancel", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "ok")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
 class ControlCenterApp(App[None]):
     """Operate the repository setup from one screen."""
 
@@ -125,6 +196,7 @@ class ControlCenterApp(App[None]):
         self.secret_names: set[str] = set()
         self.variable_values: dict[str, str] = {}
         self.sources: dict[str, str] = {}
+        self._settings_snapshot: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -189,14 +261,34 @@ class ControlCenterApp(App[None]):
                     yield Input(id="cfg-openshare", placeholder=".github/plugins/openshare.ci.config.json")
                     yield Label("Bot token file")
                     yield Input(id="cfg-token", placeholder="token.txt")
-                    yield Label("App ID (stored in this config, not a secret file)")
-                    yield Input(id="cfg-app-id", placeholder="123456")
-                    yield Label("App private key file")
+                    yield Label("App private key file (PEM)")
                     yield Input(id="cfg-bot-private", placeholder="path/to/app.private-key.pem")
-                    yield Label("Session artifact public key file")
+                    yield Label("Session artifact public key file (PEM)")
                     yield Input(id="cfg-artifact-pub", placeholder="path/to/public.pem")
-                    yield Label("State key file")
+                    yield Label("State key file (optional; otherwise prompt or generate)")
                     yield Input(id="cfg-state-key", placeholder="path/to/state.key")
+                    yield Label("Actions policy name")
+                    yield Input(id="cfg-policy-name", placeholder="Allow pull_request_target for agent PR triggers")
+                    yield Label("Actions policy workflows (comma-separated)")
+                    yield Input(id="cfg-policy-workflows")
+                    yield Label("Actions policy allowed events (comma-separated)")
+                    yield Input(id="cfg-policy-events")
+                    yield Label("Actions policy enforcement (active, disabled, evaluate)")
+                    yield Input(id="cfg-policy-enforcement")
+                    yield Label("Ruleset name")
+                    yield Input(id="cfg-ruleset-name", placeholder="Base branch protection")
+                    yield Label("Ruleset branches (comma-separated)")
+                    yield Input(id="cfg-ruleset-branches")
+                    yield Label("Ruleset required status checks (comma-separated)")
+                    yield Input(id="cfg-ruleset-checks")
+                    yield Label("Ruleset required approvals (0 is required for bot merges)")
+                    yield Input(id="cfg-ruleset-approvals", type="integer")
+                    yield Label("Ruleset bypass role id (5 is Repository Admin)")
+                    yield Input(id="cfg-ruleset-bypass", type="integer")
+                    yield Label("Ruleset enforcement (active, disabled, evaluate)")
+                    yield Input(id="cfg-ruleset-enforcement")
+                    yield Label("Variable overrides (one NAME=value per line; these are written on apply)")
+                    yield TextArea(id="cfg-variable-overrides")
                     with Horizontal(classes="actions"):
                         yield Button("Save config", id="save-settings", variant="primary")
                         yield Button("Reload config", id="cfg-reload")
@@ -223,6 +315,8 @@ class ControlCenterApp(App[None]):
         table = self.query_one(f"#{table_id}", DataTable)
         if not table.columns:
             table.add_columns(*columns)
+        if table.cursor_type != "row":
+            table.cursor_type = "row"
         return table
 
     def refresh_secrets(self) -> None:
@@ -234,7 +328,6 @@ class ControlCenterApp(App[None]):
         table = self._prepare("secrets-table", ["Secret", "State", "Source"])
         table.clear()
         for entry in catalog.SECRETS:
-            path = self.config.paths.custom_providers
             state = "set" if entry.name in self.secret_names else "missing" if entry.required else "optional"
             table.add_row(entry.name, state, self._source_label(entry), key=entry.name)
 
@@ -277,7 +370,7 @@ class ControlCenterApp(App[None]):
             f"Secrets set: {secret_set}/{len(catalog.SECRETS)}\n"
             f"Variables set: {variable_set}/{len(catalog.VARIABLES)}\n"
             f"Config: {self.config.config_path or 'not created yet'}\n\n"
-            "Press r to refresh, d for the doctor, a to preview the full apply."
+            "r refreshes, ctrl+d runs the doctor, a applies (with a confirmation when not in dry run)."
         )
         self.query_one("#dashboard-body", Static).update(body)
 
@@ -298,30 +391,54 @@ class ControlCenterApp(App[None]):
             "- Security: docs/security.md\n"
             "- Workflows: docs/workflows/overview.md\n"
             "- Control center: tools/control-center/README.md\n\n"
-            "Each secret and variable in the catalog links to its configuration anchor."
+            "Settings edits the config, including the policy, ruleset and variable overrides. "
+            "Secrets are read from files or prompted; they are never written to the config. "
+            "Apply preserves live variables unless a name is listed under variable overrides."
         )
 
     def _source_label(self, entry: catalog.Entry) -> str:
         if entry.source == "prompt":
             return "prompt"
         if entry.source == "generate":
-            return "generated"
+            return self.config.paths.state_key or "generate on first set"
         if entry.source == "auto":
-            return "github /user"
+            return "explicit"
         if entry.source == "literal":
             return "config/default"
-        try:
-            mapping = {
-                "OPENCODE_CONFIG_JSON": self.config.paths.custom_providers,
-                "MAGIC_CONTEXT_CONFIG_JSON": self.config.paths.magic_context,
-                "OPENSHARE_CONFIG_JSON": self.config.paths.openshare,
-                "ACCOUNT_GH_TOKEN": self.config.paths.bot_token,
-                "SESSION_ARTIFACT_PUBKEY": self.config.paths.artifact_pubkey,
-                "SESSION_STATE_KEY": self.config.paths.state_key,
-            }
-            return mapping.get(entry.name, entry.path)
-        except Exception:
-            return entry.path
+        mapping = {
+            "OPENCODE_CONFIG_JSON": self.config.paths.custom_providers,
+            "MAGIC_CONTEXT_CONFIG_JSON": self.config.paths.magic_context,
+            "OPENSHARE_CONFIG_JSON": self.config.paths.openshare,
+            "ACCOUNT_GH_TOKEN": self.config.paths.bot_token,
+            "BOT_PRIVATE_KEY": self.config.paths.bot_private_key,
+            "SESSION_ARTIFACT_PUBKEY": self.config.paths.artifact_pubkey,
+            "SESSION_STATE_KEY": self.config.paths.state_key,
+        }
+        return mapping.get(entry.name) or entry.path
+
+    def _settings_values(self) -> dict[str, str]:
+        return {
+            "repo": self.query_one("#cfg-repo", Input).value,
+            "dry": "on" if self.query_one("#cfg-dry", Switch).value else "off",
+            "custom": self.query_one("#cfg-custom", Input).value,
+            "magic": self.query_one("#cfg-magic", Input).value,
+            "openshare": self.query_one("#cfg-openshare", Input).value,
+            "token": self.query_one("#cfg-token", Input).value,
+            "bot_private": self.query_one("#cfg-bot-private", Input).value,
+            "artifact_pub": self.query_one("#cfg-artifact-pub", Input).value,
+            "state_key": self.query_one("#cfg-state-key", Input).value,
+            "policy_name": self.query_one("#cfg-policy-name", Input).value,
+            "policy_workflows": self.query_one("#cfg-policy-workflows", Input).value,
+            "policy_events": self.query_one("#cfg-policy-events", Input).value,
+            "policy_enforcement": self.query_one("#cfg-policy-enforcement", Input).value,
+            "ruleset_name": self.query_one("#cfg-ruleset-name", Input).value,
+            "ruleset_branches": self.query_one("#cfg-ruleset-branches", Input).value,
+            "ruleset_checks": self.query_one("#cfg-ruleset-checks", Input).value,
+            "ruleset_approvals": self.query_one("#cfg-ruleset-approvals", Input).value,
+            "ruleset_bypass": self.query_one("#cfg-ruleset-bypass", Input).value,
+            "ruleset_enforcement": self.query_one("#cfg-ruleset-enforcement", Input).value,
+            "overrides": self.query_one("#cfg-variable-overrides", TextArea).text,
+        }
 
     def refresh_settings(self) -> None:
         self.query_one("#cfg-repo", Input).value = self.config.repo
@@ -330,29 +447,121 @@ class ControlCenterApp(App[None]):
         self.query_one("#cfg-magic", Input).value = self.config.paths.magic_context
         self.query_one("#cfg-openshare", Input).value = self.config.paths.openshare
         self.query_one("#cfg-token", Input).value = self.config.paths.bot_token
-        self.query_one("#cfg-app-id", Input).value = self.config.values.get("BOT_APP_ID", "")
         self.query_one("#cfg-bot-private", Input).value = self.config.paths.bot_private_key
         self.query_one("#cfg-artifact-pub", Input).value = self.config.paths.artifact_pubkey
         self.query_one("#cfg-state-key", Input).value = self.config.paths.state_key
+        self.query_one("#cfg-policy-name", Input).value = self.config.policy.name
+        self.query_one("#cfg-policy-workflows", Input).value = ", ".join(
+            self.config.policy.workflows
+        )
+        self.query_one("#cfg-policy-events", Input).value = ", ".join(
+            self.config.policy.allowed_events
+        )
+        self.query_one("#cfg-policy-enforcement", Input).value = self.config.policy.enforcement
+        self.query_one("#cfg-ruleset-name", Input).value = self.config.ruleset.name
+        self.query_one("#cfg-ruleset-branches", Input).value = ", ".join(
+            self.config.ruleset.branches
+        )
+        self.query_one("#cfg-ruleset-checks", Input).value = ", ".join(
+            self.config.ruleset.required_status_checks
+        )
+        self.query_one("#cfg-ruleset-approvals", Input).value = str(
+            self.config.ruleset.required_approvals
+        )
+        self.query_one("#cfg-ruleset-bypass", Input).value = str(self.config.ruleset.bypass_role)
+        self.query_one("#cfg-ruleset-enforcement", Input).value = self.config.ruleset.enforcement
+        self.query_one("#cfg-variable-overrides", TextArea).text = "\n".join(
+            f"{name}={value}" for name, value in self.config.variables.items()
+        )
+        self._settings_snapshot = self._settings_values()
+
+    def _settings_dirty(self) -> bool:
+        return self._settings_values() != self._settings_snapshot
 
     def _save_settings(self) -> None:
-        self.config.repo = self.query_one("#cfg-repo", Input).value.strip() or self.config.repo
+        values = self._settings_values()
+        repo = values["repo"].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo.split("/"):
+            self.notify("repository must be owner/name", severity="error")
+            return
+        if not values["custom"].strip():
+            self.notify("OpenCode config path cannot be empty", severity="error")
+            return
+        if not values["policy_name"].strip() or not values["ruleset_name"].strip():
+            self.notify("policy and ruleset names cannot be empty", severity="error")
+            return
+        if values["policy_enforcement"] not in ENFORCEMENT:
+            self.notify("policy enforcement must be active, disabled or evaluate", severity="error")
+            return
+        if values["ruleset_enforcement"] not in ENFORCEMENT:
+            self.notify("ruleset enforcement must be active, disabled or evaluate", severity="error")
+            return
+        try:
+            approvals = int(values["ruleset_approvals"] or "0")
+            bypass = int(values["ruleset_bypass"] or "5")
+        except ValueError:
+            self.notify("approvals and bypass role must be integers", severity="error")
+            return
+        if approvals < 0 or bypass < 0:
+            self.notify("approvals and bypass role cannot be negative", severity="error")
+            return
+        workflows = _split_list(values["policy_workflows"])
+        events = _split_list(values["policy_events"])
+        branches = _split_list(values["ruleset_branches"])
+        checks = _split_list(values["ruleset_checks"])
+        if not workflows or not events or not branches or not checks:
+            self.notify("policy and ruleset lists cannot be empty", severity="error")
+            return
+        if any(not item.endswith((".yml", ".yaml")) for item in workflows):
+            self.notify("policy workflows must be .yml or .yaml paths", severity="error")
+            return
+        overrides: dict[str, str] = {}
+        for line in values["overrides"].splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                self.notify(f"variable override must be NAME=value: {line}", severity="error")
+                return
+            name, value = line.split("=", 1)
+            name = name.strip()
+            entry = catalog.BY_NAME.get(name)
+            if entry is None:
+                overrides[name] = value.strip()
+                continue
+            if entry.kind != "variable":
+                self.notify(f"{name} is a secret and is not stored in the config", severity="error")
+                return
+            try:
+                validate(entry, value.strip(), repo_root=self.config.repo_root)
+            except SourceError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            overrides[name] = value.strip()
+        self.config.repo = repo
         self.config.dry_run = self.query_one("#cfg-dry", Switch).value
-        self.config.paths.custom_providers = self.query_one("#cfg-custom", Input).value.strip()
-        self.config.paths.magic_context = self.query_one("#cfg-magic", Input).value.strip()
-        self.config.paths.openshare = self.query_one("#cfg-openshare", Input).value.strip()
-        self.config.paths.bot_token = self.query_one("#cfg-token", Input).value.strip()
-        self.config.paths.bot_private_key = self.query_one("#cfg-bot-private", Input).value.strip()
-        self.config.paths.artifact_pubkey = self.query_one("#cfg-artifact-pub", Input).value.strip()
-        self.config.paths.state_key = self.query_one("#cfg-state-key", Input).value.strip()
-        app_id = self.query_one("#cfg-app-id", Input).value.strip()
-        if app_id:
-            self.config.values["BOT_APP_ID"] = app_id
-        else:
-            self.config.values.pop("BOT_APP_ID", None)
+        self.config.paths.custom_providers = values["custom"].strip()
+        self.config.paths.magic_context = values["magic"].strip()
+        self.config.paths.openshare = values["openshare"].strip()
+        self.config.paths.bot_token = values["token"].strip()
+        self.config.paths.bot_private_key = values["bot_private"].strip()
+        self.config.paths.artifact_pubkey = values["artifact_pub"].strip()
+        self.config.paths.state_key = values["state_key"].strip()
+        self.config.policy.name = values["policy_name"].strip()
+        self.config.policy.workflows = workflows
+        self.config.policy.allowed_events = events
+        self.config.policy.enforcement = values["policy_enforcement"]
+        self.config.ruleset.name = values["ruleset_name"].strip()
+        self.config.ruleset.branches = branches
+        self.config.ruleset.required_status_checks = checks
+        self.config.ruleset.required_approvals = approvals
+        self.config.ruleset.bypass_role = bypass
+        self.config.ruleset.enforcement = values["ruleset_enforcement"]
+        self.config.variables = overrides
+        self.config.values.pop("BOT_APP_ID", None)
         try:
             path = save_config(self.config)
-        except OSError as exc:
+        except (OSError, UnicodeError, ValueError) as exc:
             self.notify(f"cannot save config: {exc}", severity="error")
             return
         self.gh.repo = self.config.repo
@@ -361,6 +570,17 @@ class ControlCenterApp(App[None]):
         self.refresh_all()
 
     def _reload_settings(self) -> None:
+        if self._settings_dirty():
+            self.push_screen(
+                Confirm("Reload discards unsaved Settings edits. Continue?", "Reload"),
+                self._do_reload,
+            )
+            return
+        self._do_reload(True)
+
+    def _do_reload(self, ok: bool | None) -> None:
+        if not ok:
+            return
         try:
             self.config = load_config(self.config.repo_root, self.config.config_path)
         except Exception as exc:  # noqa: BLE001
@@ -372,29 +592,32 @@ class ControlCenterApp(App[None]):
         self.notify("config reloaded")
 
     # Events ---------------------------------------------------------------
+    def _selected_key(self, table_id: str) -> str:
+        table = self.query_one(f"#{table_id}", DataTable)
+        if table.cursor_coordinate is None:
+            return ""
+        try:
+            key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+        except Exception:  # noqa: BLE001 - an empty table has no key
+            return ""
+        return str(key.value or "")
+
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id == "secrets-table":
-            self._set_secret(str(event.row_key.value or ""))
+            self._prompt_secret(str(event.row_key.value or ""))
         elif event.data_table.id == "variables-table":
             self._edit_variable(str(event.row_key.value or ""))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
         if button == "secret-source":
-            row = self.query_one("#secrets-table", DataTable).cursor_row_key
-            self._set_secret(str(row.value or ""))
+            self._set_secret(self._selected_key("secrets-table"))
         elif button == "secret-prompt":
-            row = self.query_one("#secrets-table", DataTable).cursor_row_key
-            self._prompt_secret(str(row.value or ""))
+            self._prompt_secret(self._selected_key("secrets-table"))
         elif button == "variable-edit":
-            row = self.query_one("#variables-table", DataTable).cursor_row_key
-            self._edit_variable(str(row.value or ""))
+            self._edit_variable(self._selected_key("variables-table"))
         elif button == "variable-reset":
-            row = self.query_one("#variables-table", DataTable).cursor_row_key
-            entry = catalog.BY_NAME.get(str(row.value or ""))
-            if entry:
-                self.gh.variable_set(entry.name, entry.default)
-                self.refresh_variables()
+            self._reset_variable(self._selected_key("variables-table"))
         elif button == "doctor-run" or button == "secret-doctor":
             self.action_doctor()
         elif button == "run-labels":
@@ -411,7 +634,7 @@ class ControlCenterApp(App[None]):
             self._reload_settings()
         elif button == "cfg-gen-state":
             self.prompt_values["SESSION_STATE_KEY"] = secrets.token_hex(64)
-            self.notify("new state key staged; apply the secret deliberately")
+            self.notify("a new state key is staged; apply the secret deliberately")
 
     def action_refresh(self) -> None:
         self.refresh_all()
@@ -421,7 +644,27 @@ class ControlCenterApp(App[None]):
         self.run_doctor_worker()
 
     def action_apply(self) -> None:
-        result = apply_all(self.config, self.gh, prompt_values=self.prompt_values)
+        if self.gh.dry_run:
+            self._apply_now()
+            return
+        self.push_screen(
+            Confirm(
+                f"Write the setup to {self.config.repo}? Secrets, variables, labels, "
+                "the policy and the ruleset are applied. Existing live variables are preserved.",
+            ),
+            self._confirm_apply,
+        )
+
+    def _confirm_apply(self, ok: bool | None) -> None:
+        if ok:
+            self._apply_now()
+
+    def _apply_now(self) -> None:
+        try:
+            result = apply_all(self.config, self.gh, prompt_values=self.prompt_values)
+        except Exception as exc:  # noqa: BLE001 - never kill the TUI
+            self.notify(f"apply failed: {exc}", severity="error")
+            return
         self._log_result(result)
         self.refresh_all()
 
@@ -432,34 +675,66 @@ class ControlCenterApp(App[None]):
         if entry.source == "prompt":
             self._prompt_secret(name)
             return
+        existing = name in self.secret_names
         try:
-            resolved = resolve(entry, self.config, gh=self.gh)
+            resolved = resolve(
+                entry,
+                self.config,
+                prompt_value=self.prompt_values.get(name),
+                gh=self.gh,
+                allow_generate=not existing,
+            )
         except SourceError as exc:
             self.notify(str(exc), severity="error")
             return
         if not resolved.value:
-            self.notify("empty source; nothing written", severity="warning")
+            if existing:
+                self.notify(
+                    f"{name} is already set; use Generate state key to rotate it",
+                    severity="warning",
+                )
+            else:
+                self.notify("empty source; nothing written", severity="warning")
             return
-        self.gh.secret_set(entry.name, resolved.value)
-        self._log_result(
-            ApplyResult(actions=self.gh.actions[-1:]),
-        )
+        try:
+            action = self.gh.secret_set(name, resolved.value)
+        except GhError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        action.detail = resolved.source
+        self._log_result(ApplyResult(actions=[action]))
         self.refresh_secrets()
 
     def _prompt_secret(self, name: str) -> None:
         entry = catalog.BY_NAME.get(name)
-        if not entry:
+        if not entry or entry.kind != "secret":
             return
+        hint = entry.description
+        if entry.source.startswith("file-"):
+            hint += "\nThis sets the secret directly; Apply re-reads the file when it exists."
 
         def done(value: str | None) -> None:
             if value is None:
                 return
+            try:
+                validate(entry, value, repo_root=self.config.repo_root)
+            except SourceError as exc:
+                self.notify(str(exc), severity="error")
+                return
             self.prompt_values[name] = value
-            self.gh.secret_set(name, value)
+            try:
+                action = self.gh.secret_set(name, value)
+            except GhError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._log_result(ApplyResult(actions=[action]))
             self.notify(f"{name} staged" + (" (dry run)" if self.gh.dry_run else ""))
             self.refresh_secrets()
 
-        self.push_screen(SecretPrompt(name, entry.description), done)
+        if entry.validator in {"private-key", "public-key"}:
+            self.push_screen(MultilinePrompt(name, hint), done)
+        else:
+            self.push_screen(SecretPrompt(name, hint), done)
 
     def _edit_variable(self, name: str) -> None:
         entry = catalog.BY_NAME.get(name)
@@ -469,22 +744,88 @@ class ControlCenterApp(App[None]):
         def done(value: str | None) -> None:
             if value is None:
                 return
-            self.gh.variable_set(name, value)
+            if not value.strip():
+                self._reset_variable(name)
+                return
+            try:
+                validate(entry, value, repo_root=self.config.repo_root)
+            except SourceError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            try:
+                action = self.gh.variable_set(name, value)
+            except GhError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._log_result(ApplyResult(actions=[action]))
             self.refresh_variables()
 
         self.push_screen(VariableEdit(name, self.variable_values.get(name, entry.default)), done)
 
+    def _reset_variable(self, name: str) -> None:
+        entry = catalog.BY_NAME.get(name)
+        if not entry or entry.kind != "variable":
+            return
+        if entry.default:
+            try:
+                validate(entry, entry.default, repo_root=self.config.repo_root)
+                action = self.gh.variable_set(name, entry.default)
+            except (SourceError, GhError) as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._log_result(ApplyResult(actions=[action]))
+            self.refresh_variables()
+            return
+        if name not in self.variable_values:
+            self.notify(f"{name} is already absent", severity="warning")
+            return
+
+        def done(ok: bool | None) -> None:
+            if not ok:
+                return
+            try:
+                action = self.gh.variable_delete(name)
+            except GhError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            self._log_result(ApplyResult(actions=[action]))
+            self.refresh_variables()
+
+        if self.gh.dry_run:
+            done(True)
+        else:
+            self.push_screen(Confirm(f"Delete the variable {name}?", "Delete"), done)
+
     def _run_repo(self, what: str) -> None:
+        if self.gh.dry_run:
+            self._run_repo_now(what)
+            return
+        labels = {
+            "labels": "Seed the missing labels",
+            "policy": "Replace the Actions policy",
+            "ruleset": "Update the branch ruleset",
+            "bootstrap": "Dispatch Agent Bootstrap",
+        }
+        self.push_screen(
+            Confirm(f"{labels.get(what, what)} on {self.config.repo}?"),
+            lambda ok: self._run_repo_now(what) if ok else None,
+        )
+
+    def _run_repo_now(self, what: str) -> None:
         from .apply import apply_bootstrap, apply_labels, apply_policy, apply_ruleset
 
-        if what == "labels":
-            result = apply_labels(self.config, self.gh)
-        elif what == "policy":
-            result = apply_policy(self.config, self.gh)
-        elif what == "ruleset":
-            result = apply_ruleset(self.config, self.gh)
-        else:
-            result = apply_bootstrap(self.config, self.gh)
+        try:
+            if what == "labels":
+                result = apply_labels(self.config, self.gh)
+            elif what == "policy":
+                result = apply_policy(self.config, self.gh)
+            elif what == "ruleset":
+                result = apply_ruleset(self.config, self.gh)
+            else:
+                result = apply_bootstrap(self.config, self.gh)
+        except Exception as exc:  # noqa: BLE001 - never kill the TUI
+            self.notify(f"{what} failed: {exc}", severity="error")
+            return
         self._log_result(result)
 
     def _log_result(self, result: ApplyResult) -> None:
@@ -503,15 +844,21 @@ class ControlCenterApp(App[None]):
 
     @work(thread=True, exclusive=True)
     def run_doctor_worker(self) -> None:
-        report = run_doctor(self.config, self.gh)
+        try:
+            report = run_doctor(self.config, self.gh)
+        except Exception as exc:  # noqa: BLE001 - never kill the TUI
+            self.call_from_thread(self.notify, f"doctor failed: {exc}", severity="error")
+            return
         self.call_from_thread(self._show_doctor, report)
 
     def _show_doctor(self, report: Report) -> None:
         self.report = report
         table = self._prepare("doctor-table", ["Check", "Status", "Detail", "Fix"])
         table.clear()
-        for check in report.checks:
-            table.add_row(check.name, check.status, check.detail, check.fix, key=check.name)
+        for index, check in enumerate(report.checks):
+            table.add_row(
+                check.name, check.status, check.detail, check.fix, key=f"{index}:{check.name}"
+            )
         summary = f"{report.ok} ok, {report.warn} warn, {report.fail} fail"
         self.query_one("#doctor-summary", Static).update(summary)
         self.notify(summary)

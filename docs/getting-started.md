@@ -123,7 +123,7 @@ The repository ships a local TUI that does the setup work for you: it resolves t
 uv run --project tools/control-center mirrobot-control-center
 ```
 
-It starts in dry-run mode: it shows every planned write and touches nothing. The repository root gains a gitignored `control-center.toml` with the file paths and public values (create it with `--init-config`). The tool docs, the screen guide and the source table are in [tools/control-center/README.md](../tools/control-center/README.md).
+It starts in dry-run mode: it shows every planned write and touches nothing. The repository root gains a gitignored `control-center.toml` with the file paths, policy, ruleset and public values (create it with `--init-config`). The Settings screen edits that file. When dry run is off, Apply and the Repo buttons ask for confirmation; existing live variables are preserved unless they are listed under `[variables]`. The tool docs, the screen guide and the source table are in [tools/control-center/README.md](../tools/control-center/README.md).
 
 The doctor is also available without the TUI:
 

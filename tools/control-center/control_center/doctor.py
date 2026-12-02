@@ -13,7 +13,7 @@ from typing import Literal
 from . import catalog
 from .config import Config
 from .gh import Gh, GhError
-from .sources import SourceError, resolve
+from .sources import SourceError, resolve, validate
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -60,11 +60,12 @@ def _policy_allows(policy: dict, config: Config) -> tuple[bool, str]:
     for rule in policy.get("rules") or []:
         if rule.get("type") == "restrict_action_events":
             events = ((rule.get("parameters") or {}).get("allowed_events") or [])
-    if "pull_request_target" not in events:
-        return False, "pull_request_target is not in allowed_events"
+    missing_events = [e for e in config.policy.allowed_events if e not in events]
+    if missing_events:
+        return False, f"allowed_events is missing {', '.join(missing_events)}"
     if policy.get("enforcement") != "active":
         return False, f"enforcement is {policy.get('enforcement') or 'absent'}"
-    return True, "pull_request_target is allowed for both PR-event workflows"
+    return True, ", ".join(config.policy.allowed_events) + " allowed for both PR-event workflows"
 
 
 def _check_policy(report: Report, config: Config, gh: Gh) -> None:
@@ -111,18 +112,29 @@ def _check_policy(report: Report, config: Config, gh: Gh) -> None:
 
 
 def _ruleset_ok(ruleset: dict, config: Config) -> tuple[bool, str]:
+    if not isinstance(ruleset, dict):
+        return False, "the ruleset detail is empty"
     rules = ruleset.get("rules") or []
     checks: list[str] = []
+    has_pull_request = False
     for rule in rules:
         if rule.get("type") == "required_status_checks":
             params = rule.get("parameters") or {}
             checks = [c.get("context", "") for c in params.get("required_status_checks") or []]
+        elif rule.get("type") == "pull_request":
+            has_pull_request = True
     missing = [c for c in config.ruleset.required_status_checks if c not in checks]
     if missing:
         return False, f"required status is missing {', '.join(missing)}"
+    if not has_pull_request:
+        return False, "the pull_request rule is missing"
+    include = (((ruleset.get("conditions") or {}).get("ref_name")) or {}).get("include") or []
+    missing_branches = [b for b in config.ruleset.branches if b not in include]
+    if missing_branches:
+        return False, f"branches are missing {', '.join(missing_branches)}"
     if ruleset.get("enforcement") != "active":
         return False, f"enforcement is {ruleset.get('enforcement') or 'absent'}"
-    return True, "required status check is active"
+    return True, "required status, pull request and branches are active"
 
 
 def _check_ruleset(report: Report, config: Config, gh: Gh) -> None:
@@ -133,15 +145,14 @@ def _check_ruleset(report: Report, config: Config, gh: Gh) -> None:
         return
     rulesets = data if isinstance(data, list) else []
     match = next((r for r in rulesets if r.get("name") == config.ruleset.name), None)
-    if match is None and rulesets:
-        match = rulesets[0]
     if match is None:
+        names = ", ".join(r.get("name", "?") for r in rulesets[:4]) or "none"
         report.add(
             Check(
                 "Ruleset",
                 "warn",
-                "no ruleset found; merges are not gated by compliance-check",
-                "Apply the ruleset from the Repo screen",
+                f"no ruleset named {config.ruleset.name!r}; found: {names}",
+                "Apply the ruleset from the Repo screen or rename it here",
                 group="repository",
             )
         )
@@ -149,9 +160,12 @@ def _check_ruleset(report: Report, config: Config, gh: Gh) -> None:
     detail_dict = match
     if "rules" not in detail_dict and match.get("id"):
         try:
-            detail_dict = gh.api_read(f"repos/{config.repo}/rulesets/{match['id']}")
-        except GhError:
-            pass
+            detail_dict = gh.api_read(f"repos/{config.repo}/rulesets/{match['id']}") or match
+        except GhError as exc:
+            report.add(
+                Check("Ruleset", "warn", f"cannot read the ruleset: {exc}", group="repository")
+            )
+            return
     ok, detail = _ruleset_ok(detail_dict, config)
     report.add(
         Check(
@@ -170,7 +184,14 @@ def _check_labels(report: Report, config: Config, gh: Gh) -> None:
         report.add(Check("Label palette", "warn", "no .github/labels.txt", "Add the palette file"))
         return
     wanted: dict[str, tuple[str, str]] = {}
-    for line in palette.read_text(encoding="utf-8").splitlines():
+    try:
+        text = palette.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        report.add(
+            Check("Label palette", "warn", f"cannot read the palette: {exc}", "Fix .github/labels.txt")
+        )
+        return
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -179,7 +200,19 @@ def _check_labels(report: Report, config: Config, gh: Gh) -> None:
             report.add(Check("Label palette", "fail", f"malformed line: {line[:60]}", "Fix .github/labels.txt"))
             return
         wanted[parts[0]] = (parts[1].lstrip("#"), parts[4])
-    live = {l.get("name"): l for l in gh.label_list()}
+    try:
+        live = {item.get("name"): item for item in gh.label_list()}
+    except GhError as exc:
+        report.add(
+            Check(
+                "Label palette",
+                "warn",
+                f"cannot list labels: {exc}",
+                "Check gh auth and retry",
+                group="repository",
+            )
+        )
+        return
     missing = [n for n in wanted if n not in live]
     drift = [
         n
@@ -215,87 +248,185 @@ def _check_labels(report: Report, config: Config, gh: Gh) -> None:
 
 
 def _check_entries(report: Report, config: Config, gh: Gh) -> None:
+    secrets_listed = True
     try:
         secret_names = set(gh.secret_list())
     except GhError as exc:
         report.add(Check("Secrets", "warn", f"cannot list secrets: {exc}", "Check gh auth"))
+        secrets_listed = False
         secret_names = set()
+    variables_listed = True
     try:
         variable_values = gh.variable_list()
     except GhError as exc:
         report.add(Check("Variables", "warn", f"cannot list variables: {exc}", "Check gh auth"))
+        variables_listed = False
         variable_values = {}
 
     for entry in catalog.SECRETS:
+        if not secrets_listed:
+            break
         present = entry.name in secret_names
         try:
-            resolved = resolve(entry, config, gh=gh)
+            resolved = resolve(entry, config, gh=gh, allow_generate=False)
         except SourceError as exc:
-            if present:
+            if exc.missing:
+                if present:
+                    report.add(Check(entry.name, "ok", "set (no local source configured)", group="secrets"))
+                elif entry.required:
+                    report.add(
+                        Check(entry.name, "fail", str(exc), "Pick the source file on Settings", group="secrets")
+                    )
+                else:
+                    report.add(Check(entry.name, "ok", "optional and absent", group="secrets"))
+            else:
                 report.add(
                     Check(
                         entry.name,
-                        "ok",
-                        "set (no local source configured)",
+                        "fail" if entry.required and not present else "warn",
+                        f"local source is invalid: {exc}",
+                        "Fix the source file on Settings",
                         group="secrets",
                     )
                 )
-            elif entry.required:
-                report.add(Check(entry.name, "warn", str(exc), "Pick the source file", group="secrets"))
-            else:
-                report.add(Check(entry.name, "ok", "optional and absent", group="secrets"))
             continue
         except Exception as exc:  # noqa: BLE001 - a doctor must keep going
             report.add(Check(entry.name, "warn", f"cannot resolve: {exc}", group="secrets"))
             continue
-        if entry.source == "prompt" and not resolved.value:
+        if entry.source in {"prompt", "generate"} and not resolved.value:
             if present:
-                report.add(Check(entry.name, "ok", "set (prompt source)", group="secrets"))
+                report.add(Check(entry.name, "ok", "set (stored, no local value)", group="secrets"))
             else:
                 report.add(Check(entry.name, "ok", "optional and absent", group="secrets"))
             continue
-        state = "ok" if present else ("warn" if entry.required else "ok")
-        detail = "set" if present else ("missing" if entry.required else "optional, not set")
+        if not present and entry.required:
+            report.add(
+                Check(
+                    entry.name,
+                    "fail",
+                    "missing; a source is ready",
+                    "Set from the Secrets screen",
+                    group="secrets",
+                )
+            )
+            continue
+        state = "ok" if present else "warn"
+        detail = "set" if present else ("missing; source ready" if resolved.value else "optional, not set")
+        fix = "Set from the Secrets screen"
         if resolved.warnings:
             detail += "; " + "; ".join(resolved.warnings)
-            state = "warn" if state == "ok" else state
-        report.add(
-            Check(
-                entry.name,
-                state,
-                detail,
-                "Set from the Secrets screen",
-                group="secrets",
+            if state == "ok":
+                state = "warn"
+            fix = "Review the source file and permissions.example.json"
+        report.add(Check(entry.name, state, detail, fix, group="secrets"))
+
+    if secrets_listed:
+        account = "ACCOUNT_GH_TOKEN" in secret_names
+        app = {"BOT_APP_ID", "BOT_PRIVATE_KEY"} <= secret_names
+        if not account and not app:
+            report.add(
+                Check(
+                    "Identity pair",
+                    "fail",
+                    "neither ACCOUNT_GH_TOKEN nor BOT_APP_ID + BOT_PRIVATE_KEY is set",
+                    "Set exactly one identity pair",
+                    group="identity",
+                )
             )
-        )
+        elif account and app:
+            report.add(
+                Check(
+                    "Identity pair",
+                    "warn",
+                    "both the account token and the App pair are set; Bot Setup prefers one",
+                    "Remove the unused pair",
+                    group="identity",
+                )
+            )
+        else:
+            report.add(Check("Identity pair", "ok", group="identity"))
+
+    if secrets_listed and "MAGIC_CONTEXT_CONFIG_JSON" not in secret_names:
+        try:
+            opencode = resolve(
+                catalog.BY_NAME["OPENCODE_CONFIG_JSON"], config, gh=gh, allow_generate=False
+            )
+            if "magic-context" in opencode.value:
+                report.add(
+                    Check(
+                        "Magic Context",
+                        "warn",
+                        "the OpenCode config lists the plugin but MAGIC_CONTEXT_CONFIG_JSON is absent",
+                        "Set the Magic Context config or remove the plugin",
+                        group="secrets",
+                    )
+                )
+        except Exception:  # noqa: BLE001 - a missing config is reported above
+            pass
 
     for entry in catalog.VARIABLES:
+        if not variables_listed:
+            break
         present = entry.name in variable_values
         value = variable_values.get(entry.name, "")
-        try:
-            resolved = resolve(entry, config, gh=gh)
-        except Exception as exc:  # noqa: BLE001
-            if present:
-                report.add(Check(entry.name, "ok", "set (prompt source)", group="variables"))
+        if not present:
+            if entry.name == "BOT_IDENTITIES":
+                report.add(
+                    Check(
+                        entry.name,
+                        "warn",
+                        "absent; set the bot logins explicitly, never the operator's",
+                        "Set it on the Variables screen",
+                        group="variables",
+                    )
+                )
             else:
                 report.add(Check(entry.name, "ok", "absent; default applies", group="variables"))
             continue
-        if not present:
-            report.add(Check(entry.name, "ok", f"absent; default applies", group="variables"))
+        try:
+            warnings = validate(entry, value, repo_root=config.repo_root)
+        except SourceError as exc:
+            report.add(
+                Check(
+                    entry.name,
+                    "fail",
+                    f"live value is invalid: {exc}",
+                    "Fix it on the Variables screen",
+                    group="variables",
+                )
+            )
             continue
-        if resolved.entry.validator and value:
+        detail = "set"
+        extra: list[str] = list(warnings)
+        if entry.name == "AGENT_MODELS_JSON":
             try:
-                json.loads(value) if resolved.entry.validator.startswith("json") else None
+                models = json.loads(value)
             except json.JSONDecodeError:
-                report.add(Check(entry.name, "fail", "set but not valid JSON", group="variables"))
-                continue
-        report.add(Check(entry.name, "ok", "set", group="variables"))
+                models = {}
+            if isinstance(models, dict) and "bot-reply-guest" in models and "bot-reply" not in models:
+                extra.append("the guest key is bot-reply-guest, which no lane reads; rename it to bot-reply")
+        if entry.name == "CONTEXT_FILTER_PATTERNS_JSON" and "greplite" in value:
+            extra.append("the Greptile pattern is misspelled as greplite-status")
+        if entry.name in config.variables and value != config.variables[entry.name]:
+            extra.append("differs from [variables]")
+        if extra:
+            detail += "; " + "; ".join(extra)
+        report.add(
+            Check(
+                entry.name,
+                "warn" if extra else "ok",
+                detail,
+                "Edit on the Variables screen" if extra else "",
+                group="variables",
+            )
+        )
 
 
 def _check_workflows(report: Report, config: Config) -> None:
     folder = config.repo_root / ".github" / "workflows"
-    files = sorted(p.name for p in folder.glob("*.yml"))
-    report.add(Check("Workflows", "ok", f"{len(files)} workflow(s) present"))
+    files = sorted(
+        p.name for p in folder.glob("*.yml")
+    ) + sorted(p.name for p in folder.glob("*.yaml"))
     required = [
         "agent-router.yml",
         "thread-turn.yml",
@@ -304,10 +435,23 @@ def _check_workflows(report: Report, config: Config) -> None:
         "agent-bootstrap.yml",
         "pr-review-trigger.yml",
         "compliance-gate.yml",
+        "review-comment-trigger.yml",
+        "review-comment-bridge.yml",
+        "mention-poller.yml",
     ]
     missing = [f for f in required if f not in files]
     if missing:
-        report.add(Check("Workflows", "warn", f"missing {', '.join(missing)}", group="repository"))
+        report.add(
+            Check(
+                "Workflows",
+                "warn",
+                f"{len(files)} present; missing {', '.join(missing)}",
+                "Restore the missing workflow files from main",
+                group="repository",
+            )
+        )
+    else:
+        report.add(Check("Workflows", "ok", f"{len(files)} workflow(s) present", group="repository"))
 
 
 def _check_auth(report: Report, gh: Gh) -> None:

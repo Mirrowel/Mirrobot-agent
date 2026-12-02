@@ -128,7 +128,7 @@ Everything is *up to*, newest-first, deduped. **The shared PR discussion fetch f
 ```
 
 Rules:
-- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`. Bootstrap's seeded template spells the guest key `bot-reply-guest`; no lane reads that entry, so set `bot-reply` to override the guest model.
+- The keys the lanes read are `thread-turn`, `bot-reply` (the guest lane uses this key) and `compliance-check`.
 - Empty string = not set → falls back to the global model: `OPENCODE_MODEL`, or the config's own `model` field. Missing keys: same fallback. Fill what you want, leave the rest.
 - `"fast"` (optional) sets that agent's `small_model`. opencode uses `small_model` for session-title generation, so the override only matters for completeness.
 - Malformed JSON **fails the run with a visible error**: never a silent global fallback.

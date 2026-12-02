@@ -30,7 +30,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, help=f"path to {CONFIG_NAME}")
     parser.add_argument("--apply", action="store_true", help="turn dry-run off")
     parser.add_argument("--doctor", action="store_true", help="run the read-only doctor and exit")
-    parser.add_argument("--apply-all", action="store_true", help="apply the whole setup and exit")
+    parser.add_argument(
+        "--apply-all",
+        action="store_true",
+        help="plan the whole setup and exit; add --apply to write it",
+    )
     parser.add_argument("--init-config", action="store_true", help="create control-center.toml")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)

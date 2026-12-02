@@ -6,6 +6,7 @@ apply screens all read this module so the names cannot drift from one another.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -103,6 +104,23 @@ def _variable(
     )
 
 
+NOISE_PATTERNS: tuple[str, ...] = (
+    r"rate limited by coderabbit\.ai",
+    "No actionable comments",
+    "Review skipped",
+    "Too many files",
+    "couldn't start because sufficient usage credits",
+    "<!-- greptile-status -->",
+    "Too many files changed for review",
+    "<!-- coderabbit-ai-generated",
+    "This is an auto-generated comment",
+    "actionable comments posted",
+    "review in progress by",
+    r"\[vc\]: #",
+    "<!-- linear-linkback",
+)
+
+
 SECRETS: tuple[Secret, ...] = (
     _secret(
         "OPENCODE_CONFIG_JSON",
@@ -156,7 +174,7 @@ SECRETS: tuple[Secret, ...] = (
         "prompt",
         "Private archive links for content packs, same format as CONTENT_PACKS.",
         "configuration.md#content_packs_private-optional",
-        validator="url-list",
+        validator="pack-list",
     ),
     _secret(
         "CONTENT_PACK_TOKEN",
@@ -224,12 +242,11 @@ VARIABLES: tuple[Variable, ...] = (
         default='{"thread-turn":{"model":"","fast":""},"bot-reply":{"model":"","fast":""},"compliance-check":{"model":"","fast":""}}',
         seeded=True,
         validator="json-object",
-        notes="The bootstrap seed uses the bot-reply-guest key; the guest lane reads bot-reply.",
     ),
     _variable(
         "BOT_IDENTITIES",
-        "auto",
-        "Comma-separated logins treated as self. Auto-detected from the account in account mode.",
+        "prompt",
+        "Comma-separated logins treated as self. Set it explicitly; never the operator's login.",
         "configuration.md#bot_identities",
         seeded=True,
     ),
@@ -252,7 +269,7 @@ VARIABLES: tuple[Variable, ...] = (
         "literal",
         "Regex patterns that drop matching posts from thread context. Replaces the baked defaults.",
         "configuration.md#context_filter_patterns_json",
-        default='["rate limited by coderabbit\\\\.ai","No actionable comments were generated","Review skipped","Too many files","couldn\'t start because sufficient usage credits","<!-- greplite-status -->","Too many files changed for review"]',
+        default=json.dumps(NOISE_PATTERNS, separators=(",", ":")),
         seeded=True,
         validator="json-array",
     ),
@@ -363,7 +380,7 @@ ALL: tuple[Entry, ...] = SECRETS + VARIABLES
 
 BY_NAME: dict[str, Entry] = {entry.name: entry for entry in ALL}
 
-DOCS_BASE = "docs/"
+DOCS_BASE = "docs"
 
 
 def grouped() -> dict[Kind, tuple[Entry, ...]]:
@@ -371,9 +388,7 @@ def grouped() -> dict[Kind, tuple[Entry, ...]]:
     return {"secret": SECRETS, "variable": VARIABLES}
 
 
-def docs_url(repo_root: str, entry: Entry) -> str:
-    """Return the repository-relative docs path for an entry."""
-    from pathlib import Path
-
-    anchor = f"#{entry.docs}" if entry.docs else ""
-    return str(Path(repo_root) / DOCS_BASE / "configuration.md" / anchor)
+def docs_url(entry: Entry, repo_root: str = "") -> str:
+    """Return the repository-relative docs path with its anchor."""
+    prefix = f"{repo_root.rstrip('/')}/" if repo_root else ""
+    return f"{prefix}{DOCS_BASE}/{entry.docs or 'configuration.md'}"

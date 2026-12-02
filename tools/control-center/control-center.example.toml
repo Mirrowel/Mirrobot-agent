@@ -15,6 +15,8 @@ custom_providers = "custom_providers.json"
 magic_context = "magic_context.config.jsonc"
 openshare = ".github/plugins/openshare.ci.config.json"
 bot_token = "token.txt"
+# App-mode identity and the artifact key are optional PEM/state files.
+bot_private_key = ""
 artifact_pubkey = ""
 state_key = ""
 
@@ -36,7 +38,9 @@ bypass_role = 5
 enforcement = "active"
 
 [variables]
-# Public variable overrides. Leave a name out to use its catalog default.
+# Public variable overrides. A name listed here is written on apply even when
+# the live variable already exists; every other live value is preserved.
 # CONTENT_PACKS = "Owner/agent-pack@main"
 # OPENSHARE_SNAPSHOT = "auto"
 # GUEST_REPO_RULES = "Owner/this-repo:deny"
+# BOT_IDENTITIES = "mirrobot-agent, mirrobot-agent[bot]"

@@ -12,9 +12,49 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+import tomlkit
 
 CONFIG_NAME = "control-center.toml"
 EXAMPLE_NAME = "control-center.example.toml"
+
+EXAMPLE_FALLBACK = """\
+# Mirrobot control center configuration.
+# This file holds paths and public values only. Secret values stay in the files.
+
+[repo]
+# name = "owner/name"
+
+[flags]
+dry_run = true
+
+[paths]
+custom_providers = "custom_providers.json"
+magic_context = "magic_context.config.jsonc"
+openshare = ".github/plugins/openshare.ci.config.json"
+bot_token = "token.txt"
+bot_private_key = ""
+artifact_pubkey = ""
+state_key = ""
+
+[policy]
+name = "Allow pull_request_target for agent PR triggers"
+workflows = [
+  ".github/workflows/pr-review-trigger.yml",
+  ".github/workflows/compliance-gate.yml",
+]
+allowed_events = ["pull_request_target"]
+enforcement = "active"
+
+[ruleset]
+name = "Base branch protection"
+branches = ["~DEFAULT_BRANCH", "refs/heads/main", "refs/heads/dev"]
+required_status_checks = ["compliance-check"]
+required_approvals = 0
+bypass_role = 5
+enforcement = "active"
+"""
 
 
 class ConfigError(RuntimeError):
@@ -82,11 +122,10 @@ class Config:
         p = Path(value)
         return p if p.is_absolute() else self.repo_root / p
 
-    def docs(self, entry: object) -> Path:
-        """Return the local docs path for a catalog entry."""
-        docs = getattr(entry, "docs", "")
-        anchor = f"#{docs}" if docs else ""
-        return self.repo_root / "docs" / "configuration.md"
+    def docs(self, entry: object) -> str:
+        """Return the repository-relative docs path for a catalog entry."""
+        docs = getattr(entry, "docs", "") or "configuration.md"
+        return f"docs/{docs}"
 
 
 def find_repo_root(start: Path | None = None) -> Path:
@@ -136,47 +175,121 @@ def detect_repo(root: Path) -> str:
     raise ConfigError("Cannot detect the repository. Set repo = \"owner/name\" in control-center.toml.")
 
 
+def _table_in(data: dict, name: str) -> dict:
+    value = data.get(name, {})
+    if not isinstance(value, dict):
+        raise ConfigError(f"[{name}] must be a table")
+    return value
+
+
+def _list_in(table: dict, key: str, default: list[str], label: str) -> list[str]:
+    value = table.get(key, default)
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ConfigError(f"{label} must be a list of strings")
+    return list(value)
+
+
+def _string(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{label} must be a string")
+    return value
+
+
+def _integer(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{label} must be an integer")
+    return value
+
+
+def _scalar(value: Any, label: str) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    raise ConfigError(f"{label} must be a scalar value")
+
+
 def load_config(root: Path | None = None, config_path: Path | None = None) -> Config:
     """Load control-center.toml, filling defaults when absent."""
     repo_root = root or find_repo_root()
     path = config_path or (repo_root / CONFIG_NAME)
     data: dict = {}
     if path.exists():
-        with path.open("rb") as fh:
-            data = tomllib.load(fh)
+        try:
+            with path.open("rb") as fh:
+                data = tomllib.load(fh)
+        except (tomllib.TOMLDecodeError, OSError, UnicodeError) as exc:
+            raise ConfigError(f"cannot read {path}: {exc}") from exc
     elif config_path is not None:
         raise ConfigError(f"Config not found: {path}")
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain a TOML table")
 
-    repo_section = data.get("repo", {})
-    repo = repo_section.get("name") or detect_repo(repo_root)
+    repo_section = _table_in(data, "repo")
+    repo_value = repo_section.get("name")
+    repo = _string(repo_value, "repo.name") if repo_value is not None else detect_repo(repo_root)
 
-    paths = Paths(**{k: v for k, v in data.get("paths", {}).items() if hasattr(Paths, k)})
-    policy_data = data.get("policy", {})
+    paths_data = _table_in(data, "paths")
+    path_values: dict[str, str] = {}
+    for key in (
+        "custom_providers",
+        "magic_context",
+        "openshare",
+        "bot_token",
+        "bot_private_key",
+        "artifact_pubkey",
+        "state_key",
+    ):
+        if key in paths_data:
+            path_values[key] = _string(paths_data[key], f"paths.{key}")
+    paths = Paths(**path_values)
+
+    policy_default = PolicyConfig()
+    policy_data = _table_in(data, "policy")
     policy = PolicyConfig(
-        name=policy_data.get("name", PolicyConfig.name),
-        workflows=list(policy_data.get("workflows", PolicyConfig().workflows)),
-        allowed_events=list(policy_data.get("allowed_events", ["pull_request_target"])),
-        enforcement=policy_data.get("enforcement", "active"),
-    )
-    ruleset_data = data.get("ruleset", {})
-    ruleset = RulesetConfig(
-        name=ruleset_data.get("name", "Base branch protection"),
-        branches=list(ruleset_data.get("branches", RulesetConfig().branches)),
-        required_status_checks=list(
-            ruleset_data.get("required_status_checks", ["compliance-check"])
+        name=_string(policy_data.get("name", policy_default.name), "policy.name"),
+        workflows=_list_in(policy_data, "workflows", policy_default.workflows, "policy.workflows"),
+        allowed_events=_list_in(
+            policy_data, "allowed_events", policy_default.allowed_events, "policy.allowed_events"
         ),
-        required_approvals=int(ruleset_data.get("required_approvals", 0)),
-        bypass_role=int(ruleset_data.get("bypass_role", 5)),
-        enforcement=ruleset_data.get("enforcement", "active"),
+        enforcement=_string(
+            policy_data.get("enforcement", policy_default.enforcement), "policy.enforcement"
+        ),
     )
-    flags = data.get("flags", {})
-    variables = {str(k): str(v) for k, v in data.get("variables", {}).items()}
-    values = {str(k): str(v) for k, v in data.get("values", {}).items()}
+    ruleset_default = RulesetConfig()
+    ruleset_data = _table_in(data, "ruleset")
+    ruleset = RulesetConfig(
+        name=_string(ruleset_data.get("name", ruleset_default.name), "ruleset.name"),
+        branches=_list_in(ruleset_data, "branches", ruleset_default.branches, "ruleset.branches"),
+        required_status_checks=_list_in(
+            ruleset_data,
+            "required_status_checks",
+            ruleset_default.required_status_checks,
+            "ruleset.required_status_checks",
+        ),
+        required_approvals=_integer(
+            ruleset_data.get("required_approvals", 0), "ruleset.required_approvals"
+        ),
+        bypass_role=_integer(ruleset_data.get("bypass_role", 5), "ruleset.bypass_role"),
+        enforcement=_string(
+            ruleset_data.get("enforcement", ruleset_default.enforcement), "ruleset.enforcement"
+        ),
+    )
+    flags = _table_in(data, "flags")
+    dry_run = flags.get("dry_run", True)
+    if not isinstance(dry_run, bool):
+        raise ConfigError("flags.dry_run must be true or false")
+    variables_data = _table_in(data, "variables")
+    variables = {
+        str(key): _scalar(value, f"variables.{key}") for key, value in variables_data.items()
+    }
+    values_data = _table_in(data, "values")
+    values = {str(key): _scalar(value, f"values.{key}") for key, value in values_data.items()}
 
     return Config(
         repo_root=repo_root,
         repo=repo,
-        dry_run=bool(flags.get("dry_run", True)),
+        dry_run=dry_run,
         paths=paths,
         policy=policy,
         ruleset=ruleset,
@@ -186,65 +299,85 @@ def load_config(root: Path | None = None, config_path: Path | None = None) -> Co
     )
 
 
-def _quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+def _table(doc, name: str):
+    """Return a table in the document, creating it when absent."""
+    table = doc.get(name)
+    if table is None or not isinstance(table, dict):
+        table = tomlkit.table()
+        doc[name] = table
+    return table
+
+
+def _apply_to_doc(doc, config: Config) -> None:
+    """Overlay the typed config on a TOML document, preserving unknown keys."""
+    repo = _table(doc, "repo")
+    repo["name"] = config.repo
+    flags = _table(doc, "flags")
+    flags["dry_run"] = config.dry_run
+    paths = _table(doc, "paths")
+    for key in (
+        "custom_providers",
+        "magic_context",
+        "openshare",
+        "bot_token",
+        "bot_private_key",
+        "artifact_pubkey",
+        "state_key",
+    ):
+        paths[key] = getattr(config.paths, key)
+    policy = _table(doc, "policy")
+    policy["name"] = config.policy.name
+    policy["workflows"] = list(config.policy.workflows)
+    policy["allowed_events"] = list(config.policy.allowed_events)
+    policy["enforcement"] = config.policy.enforcement
+    ruleset = _table(doc, "ruleset")
+    ruleset["name"] = config.ruleset.name
+    ruleset["branches"] = list(config.ruleset.branches)
+    ruleset["required_status_checks"] = list(config.ruleset.required_status_checks)
+    ruleset["required_approvals"] = config.ruleset.required_approvals
+    ruleset["bypass_role"] = config.ruleset.bypass_role
+    ruleset["enforcement"] = config.ruleset.enforcement
+    doc.pop("values", None)
+    if config.variables:
+        table = doc.get("variables")
+        if not isinstance(table, dict):
+            table = tomlkit.table()
+            doc["variables"] = table
+        for key in list(table.keys()):
+            if key not in config.variables:
+                del table[key]
+        for key, value in config.variables.items():
+            table[key] = value
+    else:
+        doc.pop("variables", None)
+
+
+def _example_text() -> str:
+    for candidate in (
+        Path(__file__).with_name(EXAMPLE_NAME),
+        Path(__file__).resolve().parent.parent / EXAMPLE_NAME,
+    ):
+        if candidate.exists():
+            return candidate.read_text(encoding="utf-8")
+    return EXAMPLE_FALLBACK
 
 
 def render_config(config: Config) -> str:
-    """Render the config as TOML without a writer dependency."""
-    lines: list[str] = [
-        "# Mirrobot control center configuration.",
-        "# This file holds paths and public values only. Secret values stay in the files.",
-        "",
-        "[repo]",
-        f"name = {_quote(config.repo)}",
-        "",
-        "[flags]",
-        f"dry_run = {'true' if config.dry_run else 'false'}",
-        "",
-        "[paths]",
-        f"custom_providers = {_quote(config.paths.custom_providers)}",
-        f"magic_context = {_quote(config.paths.magic_context)}",
-        f"openshare = {_quote(config.paths.openshare)}",
-        f"bot_token = {_quote(config.paths.bot_token)}",
-        f"bot_private_key = {_quote(config.paths.bot_private_key)}",
-        f"artifact_pubkey = {_quote(config.paths.artifact_pubkey)}",
-        f"state_key = {_quote(config.paths.state_key)}",
-        "",
-        "[policy]",
-        f"name = {_quote(config.policy.name)}",
-        "workflows = [",
-        *[f"  {_quote(w)}," for w in config.policy.workflows],
-        "]",
-        "allowed_events = [",
-        *[f"  {_quote(e)}," for e in config.policy.allowed_events],
-        "]",
-        f"enforcement = {_quote(config.policy.enforcement)}",
-        "",
-        "[ruleset]",
-        f"name = {_quote(config.ruleset.name)}",
-        "branches = [",
-        *[f"  {_quote(b)}," for b in config.ruleset.branches],
-        "]",
-        "required_status_checks = [",
-        *[f"  {_quote(c)}," for c in config.ruleset.required_status_checks],
-        "]",
-        f"required_approvals = {config.ruleset.required_approvals}",
-        f"bypass_role = {config.ruleset.bypass_role}",
-        f"enforcement = {_quote(config.ruleset.enforcement)}",
-        "",
-    ]
-    if config.values:
-        lines += ["[values]", *[f"{k} = {_quote(v)}" for k, v in config.values.items()], ""]
-    if config.variables:
-        lines += ["[variables]", *[f"{k} = {_quote(v)}" for k, v in config.variables.items()], ""]
-    return "\n".join(lines)
+    """Render the config as TOML, preserving the example's comments."""
+    doc = tomlkit.parse(EXAMPLE_FALLBACK)
+    _apply_to_doc(doc, config)
+    return tomlkit.dumps(doc)
 
 
 def save_config(config: Config, path: Path | None = None) -> Path:
-    """Write control-center.toml and return its path."""
+    """Write control-center.toml, preserving unknown keys and comments."""
     target = path or config.config_path or (config.repo_root / CONFIG_NAME)
-    target.write_text(render_config(config), encoding="utf-8")
+    if target.exists():
+        doc = tomlkit.parse(target.read_text(encoding="utf-8"))
+    else:
+        doc = tomlkit.parse(_example_text())
+    _apply_to_doc(doc, config)
+    target.write_text(tomlkit.dumps(doc), encoding="utf-8")
     config.config_path = target
     return target
 
@@ -255,9 +388,6 @@ def ensure_config(root: Path | None = None) -> Path:
     target = repo_root / CONFIG_NAME
     if target.exists():
         return target
-    example = Path(__file__).resolve().parent.parent / EXAMPLE_NAME
-    if not example.exists():
-        raise ConfigError(f"Example config missing: {example}")
-    target.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
-    print(f"created {target} from {example.name}", file=sys.stderr)
+    target.write_text(_example_text(), encoding="utf-8")
+    print(f"created {target} from {EXAMPLE_NAME}", file=sys.stderr)
     return target

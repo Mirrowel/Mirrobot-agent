@@ -6,7 +6,7 @@ it off explicitly before any write reaches GitHub.
 
 from __future__ import annotations
 
-import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,39 +38,68 @@ def apply_secrets(
     *,
     only: set[str] | None = None,
     prompt_values: dict[str, str] | None = None,
+    write: bool = True,
 ) -> ApplyResult:
     """Resolve and set every secret that has a usable source."""
     result = ApplyResult()
     prompt_values = prompt_values or {}
-    existing = set()
     try:
         existing = set(gh.secret_list())
-    except GhError:
-        pass
+    except GhError as exc:
+        result.errors.append(f"cannot list secrets: {exc}")
+        return result
     for entry in catalog.SECRETS:
-        if only is not None and entry.name not in only:
+        name = entry.name
+        if only is not None and name not in only:
             continue
         try:
             resolved = resolve(
                 entry,
                 config,
-                prompt_value=prompt_values.get(entry.name),
+                prompt_value=prompt_values.get(name),
                 gh=gh,
+                allow_generate=name not in existing,
             )
         except SourceError as exc:
-            if entry.required or entry.name in existing:
-                result.errors.append(f"{entry.name}: {exc}")
+            if exc.missing:
+                if name in existing:
+                    result.skipped.append(f"{name}: set; no local source")
+                elif entry.required:
+                    result.errors.append(f"{name}: {exc}")
+                else:
+                    result.skipped.append(f"{name}: optional and no source")
+            elif (
+                entry.source.startswith("file-")
+                or (entry.source == "generate" and config.paths.state_key)
+                or prompt_values.get(name) is not None
+            ):
+                result.errors.append(f"{name}: {exc}")
+            elif name in existing:
+                result.skipped.append(f"{name}: set; no new value")
+            elif entry.required:
+                result.errors.append(f"{name}: {exc}")
             else:
-                result.skipped.append(f"{entry.name}: optional and no source")
+                result.skipped.append(f"{name}: optional and no source")
             continue
-        if entry.source == "prompt" and not resolved.value:
-            if entry.name in existing:
-                result.skipped.append(f"{entry.name}: set, no new prompt value")
+        if not resolved.value:
+            if name in existing:
+                result.skipped.append(f"{name}: set; no new value")
+            elif entry.required:
+                result.errors.append(f"{name}: no value")
             else:
-                result.skipped.append(f"{entry.name}: optional")
+                result.skipped.append(f"{name}: optional")
             continue
-        action = gh.secret_set(entry.name, resolved.value)
-        action.detail = resolved.source
+        if not write:
+            action = Action(
+                kind="secret", target=name, detail=f"would set from {resolved.source}", ok=True
+            )
+        else:
+            try:
+                action = gh.secret_set(name, resolved.value)
+            except GhError as exc:
+                result.errors.append(f"{name}: {exc}")
+                continue
+            action.detail = resolved.source
         result.actions.append(action)
     return result
 
@@ -80,36 +109,82 @@ def apply_variables(
     gh: Gh,
     *,
     only: set[str] | None = None,
+    write: bool = True,
 ) -> ApplyResult:
-    """Set the variables that have a value or a seeded default."""
+    """Set the variables that have a value or a seeded default.
+
+    An existing live value is preserved unless the name is explicitly listed
+    under [variables]. This matches the bootstrap's never-overwrite contract.
+    """
     result = ApplyResult()
+    try:
+        live = gh.variable_list()
+    except GhError as exc:
+        result.errors.append(f"cannot list variables: {exc}")
+        return result
     for entry in catalog.VARIABLES:
-        if only is not None and entry.name not in only:
+        name = entry.name
+        if only is not None and name not in only:
             continue
         try:
             resolved = resolve(entry, config, gh=gh)
         except SourceError as exc:
-            result.errors.append(f"{entry.name}: {exc}")
+            if name in config.variables:
+                result.errors.append(f"{name}: {exc}")
+            elif name in live:
+                result.skipped.append(f"{name}: set; no local value")
+            else:
+                result.skipped.append(f"{name}: optional and no source")
             continue
-        if not resolved.value and not entry.seeded:
-            result.skipped.append(f"{entry.name}: absent by default")
+        value = resolved.value
+        if not value:
+            if name in live:
+                result.skipped.append(f"{name}: set; preserved")
+            else:
+                result.skipped.append(f"{name}: absent")
             continue
-        action = gh.variable_set(entry.name, resolved.value)
-        action.detail = resolved.source
+        if name in live and name not in config.variables:
+            result.skipped.append(f"{name}: set; preserved (override in [variables] to change)")
+            continue
+        if name not in live and not entry.seeded and name not in config.variables:
+            result.skipped.append(f"{name}: absent by default (not seeded)")
+            continue
+        if not write:
+            action = Action(
+                kind="variable", target=name, detail=f"would set from {resolved.source}", ok=True
+            )
+        else:
+            try:
+                action = gh.variable_set(name, value)
+            except GhError as exc:
+                result.errors.append(f"{name}: {exc}")
+                continue
+            action.detail = resolved.source
         result.actions.append(action)
     return result
 
 
 def _parse_palette(path: Path) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SourceError(f"cannot read {path}: {exc}") from exc
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split("|")
         if len(parts) != 5:
             raise SourceError(f"malformed labels line: {line[:60]}")
-        rows.append((parts[0], parts[1].lstrip("#"), parts[4]))
+        name, color, description = parts[0].strip(), parts[1].lstrip("#"), parts[4]
+        if not name:
+            raise SourceError(f"labels line has no name: {line[:60]}")
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", color):
+            raise SourceError(f"{name}: color must be six hex characters")
+        if len(description) > 100:
+            raise SourceError(f"{name}: description is over GitHub's 100-character limit")
+        rows.append((name, color, description))
     return rows
 
 
@@ -122,20 +197,45 @@ def apply_labels(config: Config, gh: Gh) -> ApplyResult:
         return result
     try:
         wanted = _parse_palette(palette)
-    except (OSError, SourceError) as exc:
+    except SourceError as exc:
         result.errors.append(str(exc))
         return result
-    live = {l.get("name") for l in gh.label_list()}
+    try:
+        live = {item.get("name") for item in gh.label_list()}
+    except GhError as exc:
+        result.errors.append(f"cannot list labels: {exc}")
+        return result
     for name, color, description in wanted:
         if name in live:
             result.skipped.append(f"{name}: exists")
             continue
-        result.actions.append(gh.label_create(name, color, description))
+        try:
+            result.actions.append(gh.label_create(name, color, description))
+        except GhError as exc:
+            result.errors.append(f"{name}: {exc}")
     return result
 
 
+def _merge_policy(current: dict, payload: dict) -> dict:
+    """Write only writable fields; managed workflow paths replace old ones."""
+    workflow = dict((((current.get("conditions") or {}).get("workflow_path")) or {}))
+    merged = {
+        "name": payload["name"],
+        "enforcement": payload["enforcement"],
+        "conditions": {
+            "workflow_path": {
+                "include": list(payload["conditions"]["workflow_path"]["include"]),
+                "exclude": list(workflow.get("exclude") or []),
+            }
+        },
+        "rules": [r for r in current.get("rules") or [] if r.get("type") != "restrict_action_events"]
+        + list(payload["rules"]),
+    }
+    return merged
+
+
 def apply_policy(config: Config, gh: Gh) -> ApplyResult:
-    """Create or update the Actions event policy."""
+    """Create or update the Actions event policy, preserving extra fields."""
     result = ApplyResult()
     payload = {
         "name": config.policy.name,
@@ -160,12 +260,28 @@ def apply_policy(config: Config, gh: Gh) -> ApplyResult:
     except GhError as exc:
         result.errors.append(f"cannot read policies: {exc}")
         return result
+    target = payload
     if current and current.get("id"):
-        action = gh.api_write(
-            "PUT", f"repos/{config.repo}/actions/policies/{current['id']}", payload
-        )
+        detail = current
+        try:
+            detail = gh.api_read(f"repos/{config.repo}/actions/policies/{current['id']}") or current
+        except GhError as exc:
+            result.errors.append(f"cannot read the existing policy: {exc}")
+            return result
+        target = _merge_policy(detail, payload)
+        try:
+            action = gh.api_write(
+                "PUT", f"repos/{config.repo}/actions/policies/{current['id']}", target
+            )
+        except GhError as exc:
+            result.errors.append(f"cannot update the policy: {exc}")
+            return result
     else:
-        action = gh.api_write("POST", f"repos/{config.repo}/actions/policies", payload)
+        try:
+            action = gh.api_write("POST", f"repos/{config.repo}/actions/policies", target)
+        except GhError as exc:
+            result.errors.append(f"cannot create the policy: {exc}")
+            return result
     result.actions.append(action)
     return result
 
@@ -212,8 +328,45 @@ def _ruleset_payload(config: Config) -> dict:
     }
 
 
+def _merge_ruleset(current: dict, payload: dict) -> dict:
+    """Write only writable fields; managed branches, checks and role replace old ones."""
+    ref_name = dict((((current.get("conditions") or {}).get("ref_name")) or {}))
+    bypass = [
+        b for b in current.get("bypass_actors") or [] if b.get("actor_type") != "RepositoryRole"
+    ] + list(payload["bypass_actors"])
+    rules: dict[str, dict] = {
+        rule.get("type", ""): dict(rule) for rule in current.get("rules") or []
+    }
+    for rule in payload["rules"]:
+        rule_type = rule["type"]
+        base = rules.pop(rule_type, {})
+        base_params = dict(base.get("parameters") or {})
+        params = {**base_params, **(rule.get("parameters") or {})}
+        if rule_type == "required_status_checks":
+            params["required_status_checks"] = list(
+                rule["parameters"]["required_status_checks"]
+            )
+        merged_rule = {**base, **rule}
+        if params:
+            merged_rule["parameters"] = params
+        rules[rule_type] = merged_rule
+    return {
+        "name": payload["name"],
+        "target": payload["target"],
+        "enforcement": payload["enforcement"],
+        "conditions": {
+            "ref_name": {
+                "include": list(payload["conditions"]["ref_name"]["include"]),
+                "exclude": list(ref_name.get("exclude") or []),
+            }
+        },
+        "bypass_actors": bypass,
+        "rules": list(rules.values()),
+    }
+
+
 def apply_ruleset(config: Config, gh: Gh) -> ApplyResult:
-    """Create or update the branch ruleset."""
+    """Create or update the branch ruleset, preserving extra rules."""
     result = ApplyResult()
     payload = _ruleset_payload(config)
     try:
@@ -223,10 +376,28 @@ def apply_ruleset(config: Config, gh: Gh) -> ApplyResult:
     except GhError as exc:
         result.errors.append(f"cannot read rulesets: {exc}")
         return result
+    target = payload
     if current and current.get("id"):
-        action = gh.api_write("PUT", f"repos/{config.repo}/rulesets/{current['id']}", payload)
+        detail = current
+        try:
+            detail = gh.api_read(f"repos/{config.repo}/rulesets/{current['id']}") or current
+        except GhError as exc:
+            result.errors.append(f"cannot read the existing ruleset: {exc}")
+            return result
+        target = _merge_ruleset(detail, payload)
+        try:
+            action = gh.api_write(
+                "PUT", f"repos/{config.repo}/rulesets/{current['id']}", target
+            )
+        except GhError as exc:
+            result.errors.append(f"cannot update the ruleset: {exc}")
+            return result
     else:
-        action = gh.api_write("POST", f"repos/{config.repo}/rulesets", payload)
+        try:
+            action = gh.api_write("POST", f"repos/{config.repo}/rulesets", target)
+        except GhError as exc:
+            result.errors.append(f"cannot create the ruleset: {exc}")
+            return result
     result.actions.append(action)
     return result
 
@@ -234,9 +405,15 @@ def apply_ruleset(config: Config, gh: Gh) -> ApplyResult:
 def apply_bootstrap(config: Config, gh: Gh) -> ApplyResult:
     """Dispatch Agent Bootstrap and return the created run URL when known."""
     result = ApplyResult()
+    if gh.dry_run:
+        result.actions.append(
+            Action(kind="workflow", target="agent-bootstrap.yml", detail="would dispatch", ok=True)
+        )
+        return result
     try:
         url = gh.workflow_run("agent-bootstrap.yml")
-        action = Action(kind="workflow", target="agent-bootstrap.yml", detail=url, ok=True)
+        detail = url or "dispatched"
+        action = Action(kind="workflow", target="agent-bootstrap.yml", detail=detail, ok=True)
     except GhError as exc:
         action = Action(kind="workflow", target="agent-bootstrap.yml", ok=False, error=str(exc))
         result.errors.append(str(exc))
@@ -253,8 +430,24 @@ def apply_all(
     include_policy: bool = True,
     include_ruleset: bool = True,
 ) -> ApplyResult:
-    """Run the whole setup in one pass."""
+    """Run the whole setup in one pass, refusing to start on a resolution error."""
     result = ApplyResult()
+    if include_labels:
+        palette = config.repo_root / ".github" / "labels.txt"
+        if not palette.exists():
+            result.errors.append("no .github/labels.txt")
+            return result
+        try:
+            _parse_palette(palette)
+        except SourceError as exc:
+            result.errors.append(str(exc))
+            return result
+    secrets_plan = apply_secrets(config, gh, prompt_values=prompt_values, write=False)
+    variables_plan = apply_variables(config, gh, write=False)
+    result.errors.extend(secrets_plan.errors)
+    result.errors.extend(variables_plan.errors)
+    if result.errors:
+        return result
     for part in (
         apply_secrets(config, gh, prompt_values=prompt_values),
         apply_variables(config, gh),
