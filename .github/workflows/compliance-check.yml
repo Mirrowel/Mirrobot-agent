@@ -1297,6 +1297,7 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ secrets.ACCOUNT_GH_TOKEN || github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
           PR_HEAD_SHA: ${{ needs.compliance-check.outputs.head_sha }}
           RUN_STARTED: ${{ needs.compliance-check.outputs.run_started }}
           BOT_NAMES_JSON: ${{ needs.compliance-check.outputs.bot_names }}
