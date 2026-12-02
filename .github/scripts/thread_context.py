@@ -1246,8 +1246,8 @@ def render_delta(kind: str, repo: str, data: dict, cursor: dict,
             continue
         if ident.is_bot((event.get("actor") or {}).get("login")):
             continue
-        if event.get("event") in ("labeled", "unlabeled"):
-            continue  # labels are rendered with their actor in the metadata section
+        if event.get("event") in ("labeled", "unlabeled", "milestoned", "demilestoned"):
+            continue  # labels and milestones are rendered with their actor in the metadata section
         line = event_line(event)
         if line:
             events.append(line)
