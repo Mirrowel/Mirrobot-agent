@@ -7,16 +7,16 @@ The batteries. CI enforcement of every machine contract the rest of these docs d
 
 ## What runs
 
-1. **`scrub-fixtures.sh`** (~480 assertions, reported as families):
+1. **`scrub-fixtures.sh`** (~590 assertions, reported as families):
    - a fixture repository (branches: stale, evil, evil-merge, sync-content, sync-rollback, dev, autoload variants) with the actual scrub script run against each — built once per content key and snapshotted into the local template cache (see below);
    - the full taint matrix: direct modify → alarm, modify-then-revert → alarm, evil merge → alarm, stale base → explained note, platform-sync content → explained, rollback-below-fork → alarm, auto-load tampering → the same alarm (one mechanic for `.github` and everything an agent auto-loads);
    - the split-trust autoload matrix: dev-tip doctrine kept silently, dev-intermediate kept with era note, pre-fork rollback removed + quarantined, hostile skills/configs removed, trusted siblings kept, out-of-repo symlink targets never staged into quarantine;
    - graceful degradation: a bare clone with `dev` stripped simulates a deployment without a dev (notice, never fail-closed);
-   - workflow contracts as lane matrices: pipefail, pause gates, config-lifecycle waiters, stats discipline (no `--models`), plugin wiring, content-pack wiring and installer contracts, the plugin-SDK cache and boot-report contracts (only the SDK's paths cached, the listing never printed), the permission corpus (`permission-check.py`), deny-subset drift scope, bootstrap state-silence, share-filter sentinel, the YAML `#`-comment trap class, the stub-dispatch tripwires;
+   - workflow contracts as lane matrices: pipefail, pause gates, config-lifecycle waiters, stats discipline (no `--models`), plugin wiring, content-pack wiring and installer contracts, the public toolchain caches (SDK plus config-plugin packages, no config/auth/state) and boot-report contracts (the listing is never printed, the boot runs beside the extensions), the permission corpus (`permission-check.py`), deny-subset drift scope, bootstrap state-silence, share-filter sentinel, the YAML `#`-comment trap class, the stub-dispatch tripwires;
    - routing matrix, roster transforms, permission matrices (bash/read/edit/write deny patterns, ordered last-match-wins);
    - behavioral scripts against stubs: the posting toolkit in temp repos, `route-comment.sh`, the reaction lifecycle, `handle-mentions.sh`, the label renderer, `link-issue.sh`, `resolve-thread.sh`, `share-filter.sh` against live credential shapes;
    - strict YAML (duplicate-key-rejecting loader) over every workflow and action file.
-2. **`prompt-rule-fixtures.sh`** (~65 checks) — **machine contracts only**:
+2. **`prompt-rule-fixtures.sh`** (~67 checks) — **machine contracts only**:
    - every manifest assembles non-empty;
    - every braced `${VAR}` placeholder in assembled prose is in its renderer's envsubst list, and every listed variable is defined in the dummy environment — the lists are extracted from the workflows and the review kit at run time (single source, nothing duplicated in the battery);
    - a render leaves no unresolved `${VAR}`;

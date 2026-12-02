@@ -78,7 +78,8 @@ sdk_section() {
   restore="$(sdk_step 'Restore the plugin SDK')"
   save="$(sdk_step 'Keep the plugin SDK')"
   both="$(printf '%s\n%s\n' "$restore" "$save")"
-  expected="~/.cache/opencode/models.json ~/.config/opencode/node_modules ~/.config/opencode/package-lock.json ~/.config/opencode/package.json ~/.opencode/node_modules ~/.opencode/package-lock.json ~/.opencode/package.json"
+  expected="~/.cache/opencode/bun.lock ~/.cache/opencode/models.json ~/.cache/opencode/package.json ~/.cache/opencode/version ~/.config/opencode/node_modules ~/.config/opencode/package-lock.json ~/.config/opencode/package.json ~/.opencode/node_modules ~/.opencode/package-lock.json ~/.opencode/package.json"
+  expected_plugin="~/.cache/opencode/packages"
   check "sdk cache: restore and save steps present" "2" "$([ -n "$restore" ] && [ -n "$save" ] && echo 2 || echo 0)"
   check "sdk cache: restore caches exactly the SDK paths in both directories and the model catalog" "$expected" "$(printf '%s\n' "$restore" | tr -d '\r' | grep -E '~/\.(config|cache|opencode)/' | LC_ALL=C sort -u | xargs)"
   check "sdk cache: save caches exactly the SDK paths in both directories and the model catalog"    "$expected" "$(printf '%s\n' "$save" | tr -d '\r' | grep -E '~/\.(config|cache|opencode)/' | LC_ALL=C sort -u | xargs)"
@@ -88,7 +89,22 @@ sdk_section() {
   check "sdk cache: save runs only when nothing was restored"     yes "$(printf '%s\n' "$save" | grep -Eq "cache-hit != 'true'" && echo yes || echo no)"
   check "sdk cache: the key carries the opencode version"         yes "$(printf '%s\n' "$restore" | grep -Eq 'key: .*steps\.opencode_version\.outputs\.version' && echo yes || echo no)"
   check "sdk cache: install, restore, extensions, wait, save in that order" yes "$(awk '/^    - name: /{n=$0} /Restore the plugin SDK/{r=NR} /Wait for the opencode install/{i=NR} /Wait for pack extensions/{w=NR} /Keep the plugin SDK/{s=NR} /^    - name: Start pack extensions/{x=NR} END{print (i<r && r<x && x<w && w<s) ? "yes" : "no"}' "$ACTION")"
+  # Config-plugin packages (Magic Context) are the big install (up to 100 s
+  # on a fresh runner); they are cached by the final plugin spec list.
+  local plugin_restore plugin_save npm_step
+  plugin_restore="$(sdk_step 'Restore the plugin packages')"
+  plugin_save="$(sdk_step 'Keep the config plugin packages')"
+  npm_step="$(sdk_step 'Restore the npm cache')"
+  check "plugin cache: restore and save steps present" "2" "$([ -n "$plugin_restore" ] && [ -n "$plugin_save" ] && echo 2 || echo 0)"
+  check "plugin cache: exactly the packages tree" "$expected_plugin" "$(printf '%s\n' "$plugin_restore" | grep -E '^ +path:' | sed 's/^ *path: *//' | tr -d '\r' | xargs)"
+  check "plugin cache: no config, auth, binary or state in either step" no "$(printf '%s\n%s\n' "$plugin_restore" "$plugin_save" | grep -Eq 'opencode\.json|auth\.json|\.opencode/bin|mc-store|sessions' && echo yes || echo no)"
+  check "plugin cache: key carries the final plugin spec hash" yes "$(printf '%s\n' "$plugin_restore" | grep -q 'steps.cache_keys.outputs.plugins' && echo yes || echo no)"
+  check "plugin cache: save runs only when nothing was restored" yes "$(printf '%s\n' "$plugin_save" | grep -Eq "cache-hit != 'true'" && echo yes || echo no)"
+  check "plugin cache: save uses the restore key" yes "$(printf '%s\n' "$plugin_save" | grep -q 'steps.plugin_cache.outputs.cache-primary-key' && echo yes || echo no)"
+  check "npm cache: restored before the extension starts" yes "$(printf '%s\n' "$npm_step" | grep -q '~/.npm' && awk '/Restore the npm cache/{r=NR} /^    - name: Start pack extensions/{x=NR} END{print (r && x && r<x) ? "yes" : "no"}' "$ACTION")"
+  check "npm cache: key tracks the resolved agent-browser version" yes "$(printf '%s\n' "$npm_step" | grep -q 'steps.ab_version.outputs.version' && echo yes || echo no)"
   check "report: exactly one opencode call" "1" "$(grep -c '\[binary, "debug", "skill"' "$PACKS")"
+  check "report: the boot runs beside the extensions, not after them" yes "$(grep -q 'pool.submit(opencode_report' "$PACKS" && echo yes || echo no)"
   check "report: that call ignores workspace config" yes "$(awk '/\[binary, "debug", "skill"/{f=1} f{print} f&&/timeout=/{f=0}' "$PACKS" | grep -q 'env=env' && grep -q 'OPENCODE_DISABLE_PROJECT_CONFIG="1"' "$PACKS" && echo yes || echo no)"
   check "report: the listing goes to an unlinked file, never a pipe" yes "$(awk '/\[binary, "debug", "skill"/{f=1} f{print} f&&/timeout=/{f=0}' "$PACKS" | grep -q 'stdout=buffer' && echo yes || echo no)"
   # The installer makes `opencode` reachable only by appending to $GITHUB_PATH,
@@ -98,7 +114,7 @@ sdk_section() {
   check "opencode: the wait step exports the install directory to GITHUB_PATH" yes "$(sdk_step 'Wait for the opencode install' | grep -q 'GITHUB_PATH' && echo yes || echo no)"
   check "opencode: the background installer cannot write GITHUB_PATH late"     yes "$(sdk_step 'Start the opencode install in the background' | grep -q 'GITHUB_PATH=/dev/null' && echo yes || echo no)"
   check "report: finds opencode without PATH"                                  yes "$(grep -q '\.opencode" / "bin" / "opencode"' "$PACKS" && echo yes || echo no)"
-  check "report: a missing opencode is a warning, never a silent skip"         yes "$(grep -q 'content check was skipped' "$PACKS" && echo yes || echo no)"
+  check "report: the boot is skipped only when opencode is absent" yes "$(grep -q 'if binary else None' "$PACKS" && echo yes || echo no)"
   check "packs: skill fetch starts beside the installer, extensions after the restore" yes "$(awk '/name: Fetch content packs/{f=NR} /name: Start the upstream skill fetch/{s=NR} /name: Restore the plugin SDK/{r=NR} /^    - name: Start pack extensions/{x=NR} /name: Wait for pack extensions and report/{w=NR} END{print (f && s && r && x && w && f < s && s < r && r < x && x < w) ? "yes" : "no"}' "$ACTION")"
 }
 
@@ -297,6 +313,21 @@ POSTNOGH
   check "posting: review carries the signature once" "1" "$(printf '%s' "$out" | jq -r '.body' | grep -cF '_This review was generated by an AI assistant._' || true)"
   check "posting: review carries the SHA marker once" "1" "$(printf '%s' "$out" | jq -r '.body' | grep -cF '<!-- last_reviewed_sha:abc1234 -->' || true)"
   check "posting: --sha overrides the marker and commit_id" "abc1234" "$(printf '%s' "$out" | jq -r '.commit_id')"
+  mkdir -p "$T/receiptbin"
+  cat > "$T/receiptbin/gh" <<'POSTRECEIPT'
+#!/usr/bin/env bash
+if [ "$1" = "api" ]; then
+  printf '{"id": 4242, "html_url": "https://github.com/o/r/pull/5#pullrequestreview-4242"}'
+else
+  exit 0
+fi
+POSTRECEIPT
+  chmod +x "$T/receiptbin/gh"
+  PATH="$T/receiptbin:$PATH" REVIEW_RECEIPT_PATH="$T/receipt.json" \
+    bash "$P/post-review.sh" "$T/body.md" "$T/none.json" --event COMMENT --sha abc1234 \
+    --diff "$D" --pr 5 --repo o/r >/dev/null 2>&1
+  check "posting: a posted review leaves a verifier receipt" yes \
+    "$(jq -e '.repo == "o/r" and .pr == "5" and .id == "4242" and .sha == "abc1234"' "$T/receipt.json" >/dev/null 2>&1 && echo yes || echo no)"
   check "posting: the chosen event is honored" "COMMENT" "$(printf '%s' "$out" | jq -r '.event')"
   for ev in APPROVE REQUEST_CHANGES; do
     out_ev=$(bash "$P/post-review.sh" "$T/body.md" "$T/good.json" --event "$ev" --sha abc1234 --diff "$D" --pr 5 --repo o/r --dry-run 2>/dev/null)

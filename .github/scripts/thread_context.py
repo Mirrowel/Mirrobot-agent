@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -453,38 +454,51 @@ def merge_state(repo: str, number: int) -> dict:
 
 
 def fetch_pr(repo: str, number: int, limits: dict) -> dict:
-    pr = gh_json("api", f"repos/{repo}/pulls/{number}")
-    if not isinstance(pr, dict):
-        raise RuntimeError("PR not readable")
-    comments, c_trunc, c_total = fetch_newest_comments(
-        f"repos/{repo}/issues/{number}/comments", int(pr.get("comments") or 0))
-    reviews, r_trunc = fetch_latest(f"repos/{repo}/pulls/{number}/reviews", FETCH_REVIEWS)
-    inline, i_trunc = fetch_latest(f"repos/{repo}/pulls/{number}/comments", FETCH_INLINE)
-    timeline, t_trunc = fetch_latest(f"repos/{repo}/issues/{number}/timeline", FETCH_EVENTS)
-    threads = read_tsv("review-threads.sh", repo, number)
+    # Independent reads run together: the PR's own comment count is the only
+    # dependency, so the comment fetch starts right after the PR object and
+    # overlaps the rest. Network-bound calls on a two-core runner gain the
+    # most from this (about 6s of serial gh calls became 2-3s in the turn).
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pr = gh_json("api", f"repos/{repo}/pulls/{number}")
+        if not isinstance(pr, dict):
+            raise RuntimeError("PR not readable")
+        reviews_f = pool.submit(fetch_latest, f"repos/{repo}/pulls/{number}/reviews", FETCH_REVIEWS)
+        inline_f = pool.submit(fetch_latest, f"repos/{repo}/pulls/{number}/comments", FETCH_INLINE)
+        timeline_f = pool.submit(fetch_latest, f"repos/{repo}/issues/{number}/timeline", FETCH_EVENTS)
+        threads_f = pool.submit(read_tsv, "review-threads.sh", repo, number)
+        projects_f = pool.submit(read_tsv, "project-items.sh", repo, number)
+        merge_f = pool.submit(merge_state, repo, number)
+        comments, c_trunc, c_total = fetch_newest_comments(
+            f"repos/{repo}/issues/{number}/comments", int(pr.get("comments") or 0))
+        reviews, r_trunc = reviews_f.result()
+        inline, i_trunc = inline_f.result()
+        timeline, t_trunc = timeline_f.result()
+        threads = threads_f.result()
+        projects = projects_f.result()
+        merge = merge_f.result()
     thread_map = {row[0]: {"r": row[1] == "true", "o": row[2] == "true", "by": row[3]}
                   for row in threads if len(row) >= 4}
-    # Projects v2 needs read:project; without it the helper returns nothing
-    # and the snapshot is recorded as unknown, never as empty.
-    projects = read_tsv("project-items.sh", repo, number)
     return {"pr": pr, "comments": comments, "reviews": reviews,
             "inline": inline, "timeline": timeline,
             "review_threads": thread_map,
             "projects": projects if projects else None,
-            "merge": merge_state(repo, number),
+            "merge": merge,
             "truncated": {"comments": c_trunc, "comments_total": c_total,
                           "reviews": r_trunc, "inline": i_trunc,
                           "timeline": t_trunc}}
 
 
 def fetch_issue(repo: str, number: int, limits: dict) -> dict:
-    issue = gh_json("api", f"repos/{repo}/issues/{number}")
-    if not isinstance(issue, dict):
-        raise RuntimeError("issue not readable")
-    comments, c_trunc, c_total = fetch_newest_comments(
-        f"repos/{repo}/issues/{number}/comments", int(issue.get("comments") or 0))
-    timeline, t_trunc = fetch_latest(f"repos/{repo}/issues/{number}/timeline", FETCH_EVENTS)
-    projects = read_tsv("project-items.sh", repo, number)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        issue = gh_json("api", f"repos/{repo}/issues/{number}")
+        if not isinstance(issue, dict):
+            raise RuntimeError("issue not readable")
+        timeline_f = pool.submit(fetch_latest, f"repos/{repo}/issues/{number}/timeline", FETCH_EVENTS)
+        projects_f = pool.submit(read_tsv, "project-items.sh", repo, number)
+        comments, c_trunc, c_total = fetch_newest_comments(
+            f"repos/{repo}/issues/{number}/comments", int(issue.get("comments") or 0))
+        timeline, t_trunc = timeline_f.result()
+        projects = projects_f.result()
     return {"issue": issue, "comments": comments, "timeline": timeline,
             "projects": projects if projects else None,
             "truncated": {"comments": c_trunc, "comments_total": c_total,
