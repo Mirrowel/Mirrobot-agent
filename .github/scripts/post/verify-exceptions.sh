@@ -57,7 +57,7 @@ norm() { tr '\n' ' ' | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//'; }
 RULING_RE='^[[:space:]]*([-*+]|[0-9]+\.)?[[:space:]]*[*_]{0,2}[Rr][Uu][Ll][Ii][Nn][Gg][*_]{0,2}[[:space:]]*:'
 # An acceptance-shaped claim in common Markdown, or plain text that pairs the
 # word with a finding id ("Accepted C-1", "| C-1 | Accepted |").
-ACCEPT_RE='\*\*[^*]*[Aa]ccepted[^*]*\*\*|__[^_]*[Aa]ccepted[^_]*__|_[^_]*[Aa]ccepted[^_]*_|<b>[^<]*[Aa]ccepted[^<]*</b>|>[^<]*[Aa]ccepted'
+ACCEPT_RE='\*\*[^*]*[Aa]ccepted[^*]*\*\*|__[^_]*[Aa]ccepted[^_]*__|_[^_]*[Aa]ccepted[^_]*_|\*[^*]*[Aa]ccepted[^*]*\*|<b>[^<]*[Aa]ccepted[^<]*</b>|>[^<]*[Aa]ccepted|\|[^|]*[Aa]ccepted|^[[:space:]]*#+[[:space:]]+.*[Aa]ccepted'
 is_ruling_line() { printf '%s' "$1" | grep -qiE "$RULING_RE"; }
 has_accept_claim() {
   printf '%s' "$1" | grep -qiE "$ACCEPT_RE" && return 0
@@ -108,58 +108,83 @@ if printf '%s' "$section" | grep -qF '[AI to complete'; then
   fail "The Exceptions section still holds its template placeholder; it was not ruled on."
 fi
 
-# No ruling line or acceptance claim may live outside the section, where a
-# human still sees it.
+# No ruling line or strong acceptance claim may live outside the section,
+# where a human still sees it. Plain mid-sentence prose ("the waiver is
+# accepted") in the report body is normal and is not a ruling.
 all_rulings=$(grep -ciE "$RULING_RE" "$REPORT" || true)
 sec_rulings=$(printf '%s\n' "$section" | grep -ciE "$RULING_RE" || true)
 [ "$all_rulings" -eq "$sec_rulings" ] || fail "A Ruling line appears outside the Exceptions section."
 all_acc=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  has_accept_claim "$line" && all_acc=$((all_acc + 1))
+  if printf '%s' "$line" | grep -qiE "$ACCEPT_RE" \
+     || printf '%s' "$line" | grep -qiE '^[[:space:]]*([-*+][[:space:]]+)?(Status:[[:space:]]*)?[Aa]ccepted\b.*C-[0-9]+'; then
+    all_acc=$((all_acc + 1))
+  fi
 done < "$REPORT"
 sec_acc=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  has_accept_claim "$line" && sec_acc=$((sec_acc + 1))
+  if printf '%s' "$line" | grep -qiE "$ACCEPT_RE" \
+     || printf '%s' "$line" | grep -qiE '^[[:space:]]*([-*+][[:space:]]+)?(Status:[[:space:]]*)?[Aa]ccepted\b.*C-[0-9]+'; then
+    sec_acc=$((sec_acc + 1))
+  fi
 done < <(printf '%s\n' "$section")
 [ "$all_acc" -eq "$sec_acc" ] || fail "An Accepted claim appears outside the Exceptions section."
 
 # Classify each Ruling line by its FIRST verdict word after the first Ruling
-# label. A later "Ruling:" in the reason cannot flip the verdict. Collected
-# finding ids bind later to verified waivers.
-rulings=0; accepted=0; malformed=""; accepted_ids=""
+# label. A later "Ruling:" in the reason cannot flip the verdict. A ruling
+# binds to the finding ids it names, or, when it names none, to the waiver
+# line(s) immediately above it (a natural report shape: waiver first, then
+# the ruling). Either way an Accepted ruling must end up bound to ids.
+rulings=0; accepted=0; malformed=""; accepted_ids=""; pending_ids=""
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  is_ruling_line "$line" || continue
-  rulings=$((rulings + 1))
-  clean=$(printf '%s' "$line" | tr -d '*`_')
-  rest=$(printf '%s' "$clean" | sed -E 's/^[^:]*:[[:space:]]*//')
-  verdict=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//' | tr 'A-Z' 'a-z' | sed 's/\.$//')
-  case "$verdict" in
-    accepted)
-      accepted=$((accepted + 1))
-      ids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ' || true)
-      [ -n "$ids" ] || malformed="${malformed}${line} (no C-n finding id) "
-      accepted_ids="${accepted_ids}${ids}"$'\n' ;;
-    denied) ;;
-    *) malformed="${malformed}${line} (verdict: ${verdict:-empty}) " ;;
-  esac
-  if [ "$verdict" != "accepted" ] && has_accept_claim "$line"; then
-    fail "An Accepted claim appears on a ruling that is not Accepted."
+  if is_ruling_line "$line"; then
+    rulings=$((rulings + 1))
+    clean=$(printf '%s' "$line" | tr -d '*`_')
+    rest=$(printf '%s' "$clean" | sed -E 's/^[^:]*:[[:space:]]*//')
+    verdict=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]+//; s/[[:space:]].*$//' | tr 'A-Z' 'a-z' | sed 's/\.$//')
+    # Finding ids come from the verdict's own sentence, never from the reason
+    # ("C-2 is informational" is not an accepted finding).
+    seg=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*//; s/^[^[:space:]]*//; s/\..*$//')
+    ids=$(printf '%s' "$seg" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ' || true)
+    [ -n "$ids" ] || ids="$pending_ids"
+    pending_ids=""
+    case "$verdict" in
+      accepted)
+        accepted=$((accepted + 1))
+        [ -n "$ids" ] || malformed="${malformed}${line} (no C-n finding id and no waiver above it) "
+        accepted_ids="${accepted_ids}${ids}"$'\n' ;;
+      denied) ;;
+      *) malformed="${malformed}${line} (verdict: ${verdict:-empty}) " ;;
+    esac
+    if [ "$verdict" != "accepted" ] && has_accept_claim "$line"; then
+      fail "An Accepted claim appears on a ruling that is not Accepted."
+    fi
+    continue
+  fi
+  # A waiver line feeds the ruling that follows it.
+  if printf '%s' "$line" | grep -qiE '\*\*waiver:\*\*'; then
+    wids=$(printf '%s' "$line" | grep -oE 'C-[0-9]+' | sort -u | tr '\n' ' ' || true)
+    pending_ids="${pending_ids}${wids} "
   fi
 done < <(printf '%s\n' "$section")
 [ -z "$malformed" ] || fail "The Exceptions section has a malformed ruling: ${malformed}"
 
 # An acceptance-looking claim on a non-ruling line in the section is not a
-# ruling and could steer a human; fail closed.
+# ruling and could steer a human; fail closed when it is a strong claim or a
+# line-leading claim. Mid-sentence prose about an accepted waiver is normal.
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   is_ruling_line "$line" && continue
   if printf '%s' "$line" | grep -qiE '^[[:space:]]*#+[[:space:]]+.*accepted'; then
     fail "An Accepted statement appears as a heading; every acceptance must be a Ruling."
   fi
-  if has_accept_claim "$line"; then
+  if printf '%s' "$line" | grep -qiE "$ACCEPT_RE"; then
+    fail "An Accepted claim appears outside a Ruling line; every acceptance must be a Ruling."
+  fi
+  if printf '%s' "$line" | grep -qiE '^[[:space:]]*([-*+][[:space:]]+)?(Status:[[:space:]]*)?[Aa]ccepted\b.*C-[0-9]+'; then
     fail "An Accepted claim appears outside a Ruling line; every acceptance must be a Ruling."
   fi
 done < <(printf '%s\n' "$section")
